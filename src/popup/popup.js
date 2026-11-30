@@ -1,9 +1,10 @@
 import { VOICES } from "../shared/voices.js";
-import { getSettings, saveSettings } from "../shared/settings.js";
+import { getSettings, saveSettings, resolveModelConfig } from "../shared/settings.js";
 
 const $ = (s) => document.querySelector(s);
 let settings = null;
 let state = null;
+let webgpuAvailable = false;
 
 function bg(msg) {
   return chrome.runtime.sendMessage({ target: "background", ...msg }).then((r) => {
@@ -62,20 +63,31 @@ function bindSpeed() {
 function render() {
   if (!state) return;
   const m = state.model || {};
+  const resolved = settings ? resolveModelConfig(settings, webgpuAvailable) : { device: "wasm", dtype: "q8" };
+  const activeDevice = m.device || resolved.device;
+  const activeDtype = m.dtype || resolved.dtype;
+  const devLabel = activeDevice === "webgpu" ? "GPU" : "CPU";
+  const devFull = activeDevice === "webgpu" ? "GPU (WebGPU)" : "CPU (WASM)";
+
   const chip = $("#engine-chip");
   chip.className = "chip";
   if (m.status === "ready") {
-    chip.textContent = `${(m.device || "").toUpperCase()} · ${m.dtype} · ready`;
+    chip.textContent = `${devLabel} · ${activeDtype} · ready`;
+    chip.title = `Running on ${devFull} (${activeDtype})`;
   } else if (m.status === "loading") {
-    chip.textContent = `Loading ${m.progress?.pct ?? 0}%`;
+    chip.textContent = `${devLabel} · ${m.progress?.pct ?? 0}%`;
+    chip.title = `Loading model on ${devFull}`;
     chip.classList.add("warn");
   } else if (m.status === "error") {
-    chip.textContent = "Engine error";
+    chip.textContent = `${devLabel} · error`;
+    chip.title = m.error || "Engine error";
     chip.classList.add("err");
   } else if (m.cached) {
-    chip.textContent = "Idle · loads on demand";
+    chip.textContent = `${devLabel} · idle`;
+    chip.title = `${devFull} (${activeDtype}) — cached, loads on demand`;
   } else {
-    chip.textContent = "Model not downloaded";
+    chip.textContent = `${devLabel} · not downloaded`;
+    chip.title = `Will run on ${devFull} (${activeDtype}) once downloaded`;
     chip.classList.add("warn");
   }
 
@@ -189,6 +201,11 @@ function bindActions() {
 // ---------- init ----------
 async function init() {
   settings = await getSettings();
+  try {
+    webgpuAvailable = !!(navigator.gpu && (await navigator.gpu.requestAdapter({ powerPreference: "high-performance" })));
+  } catch {
+    webgpuAvailable = false;
+  }
   buildVoiceSelect();
   bindSpeed();
   bindActions();
@@ -203,6 +220,7 @@ async function init() {
   chrome.storage.onChanged.addListener(async () => {
     settings = await getSettings();
     $("#read-mode-hint").textContent = settings.extraction === "smart" ? "main content · highlights as it reads" : "everything on the page";
+    render();
   });
 
   try {
