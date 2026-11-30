@@ -8,8 +8,19 @@ const watch = process.argv.includes("--watch");
 const root = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 const dist = path.join(root, "dist");
 
-// Only the voices exposed in the UI are shipped (top 3 female + top 3 male by grade / public opinion).
-const SHIPPED_VOICES = ["af_heart", "af_bella", "bf_emma", "am_michael", "am_fenrir", "am_puck"];
+// Curated English voices (top American & British female + male by grade and audition).
+const SHIPPED_VOICES = [
+  "af_heart",
+  "af_bella",
+  "af_sarah",
+  "bf_emma",
+  "bf_isabella",
+  "am_michael",
+  "am_fenrir",
+  "am_puck",
+  "bm_george",
+  "bm_fable",
+];
 
 async function copyStatic() {
   await mkdir(dist, { recursive: true });
