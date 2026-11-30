@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Heavy DOM Stress Test</title>
+  <style>
+    .badge { display: inline-block; padding: 2px 6px; user-select: none; }
+    .collapsed { overflow: hidden; height: 0; }
+    .card { overflow: hidden; }
+  </style>
+</head>
+<body>
+  <header><nav><a href="#">Nav 1</a><a href="#">Nav 2</a><a href="#">Nav 3</a></nav></header>
+  <main>
+    <article id="art">
+      <h1>Comprehensive Benchmark Document</h1>
+    </article>
+  </main>
+  <aside><div id="side"></div></aside>
+  <script>
+    const art = document.getElementById("art");
+    for (let i = 0; i < 160; i++) {
+      const sec = document.createElement("div");
+      sec.className = "card";
+      sec.innerHTML = `<p><span><b>Section ${i + 1}:</b> <i>Modern browser engines</i> <a href="#s${i}">evaluate complex layouts</a> with <span><span>nested inline elements</span></span> and <span class="badge">tag</span> markers<sup>[${i + 1}]</sup> while keeping text readable and well-structured for synthesis.</span></p><div class="collapsed"><p>Hidden accordion details for section ${i + 1}.</p></div>`;
+      art.appendChild(sec);
+    }
+    const side = document.getElementById("side");
+    for (let i = 0; i < 40; i++) {
+      const p = document.createElement("p");
+      p.textContent = `Sidebar item ${i + 1} with promotional text.`;
+      side.appendChild(p);
+    }
+  </script>
+</body>
+</html>
