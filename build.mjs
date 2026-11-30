@@ -46,8 +46,15 @@ async function copyStatic() {
     await cp(path.join(root, "node_modules/kokoro-js/voices", `${v}.bin`), path.join(dist, "voices", `${v}.bin`));
   }
 
+  // Misaki US/GB lexicons (gzipped, lazy-loaded per language by the worker).
+  await mkdir(path.join(dist, "lexicons"), { recursive: true });
+  for (const l of ["us.json.gz", "gb.json.gz"]) {
+    await cp(path.join(root, "src/engine/lexicons", l), path.join(dist, "lexicons", l));
+  }
+
   // Third-party licenses.
   await mkdir(path.join(dist, "licenses"), { recursive: true });
+  await cp(path.join(root, "src/engine/lexicons/MISAKI_LICENSE.txt"), path.join(dist, "licenses/misaki.txt"));
   for (const [pkg, file] of [
     ["kokoro-js", "LICENSE"],
     ["phonemizer", "LICENSE"],

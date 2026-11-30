@@ -1,0 +1,292 @@
+// Misaki G2P (hexgrad/misaki, Apache-2.0) with automatic E2M-mapped eSpeak fallback.
+// - Primary lookup: bundled Misaki US/GB gold+silver lexicons (~183k/197k entries, gzip-compressed)
+// - Morphological stemming: exact Misaki -s, -ed, -ing voicing rules
+// - OOV fallback: groups adjacent unknown words/numbers into a single eSpeak-NG call
+//   (preserving phrase stress for multi-word proper nouns) and converts IPA via Misaki's E2M table.
+
+const US_TAUS = new Set("AIOWYiuæɑəɛɪɹʊʌ");
+const VOWELS = new Set("AIOQWYaiuæɑɒɔəɛɜɪʊʌᵻ");
+
+// Exact E2M mapping from hexgrad/misaki/misaki/espeak.py (longest keys first).
+const E2M_COMMON = [
+  ["ʔˌn\u0329", "ʔn"],
+  ["ʔn\u0329", "ʔn"],
+  ["aɪ", "I"],
+  ["aʊ", "W"],
+  ["dʒ", "ʤ"],
+  ["eɪ", "A"],
+  ["tʃ", "ʧ"],
+  ["ɔɪ", "Y"],
+  ["əl", "ᵊl"],
+  ["ʲo", "jo"],
+  ["ʲə", "jə"],
+  ["ʲ", ""],
+  ["ɚ", "əɹ"],
+  ["r", "ɹ"],
+  ["x", "k"],
+  ["ç", "k"],
+  ["ɐ", "ə"],
+  ["ɬ", "l"],
+  ["\u0303", ""],
+];
+
+export function espeakToMisaki(ps, british = false) {
+  let out = ps.replace(/͡/g, "");
+  for (const [oldStr, newStr] of E2M_COMMON) {
+    out = out.split(oldStr).join(newStr);
+  }
+  out = out.replace(/(\S)\u0329/g, "ᵊ$1").replace(/\u0329/g, "");
+  if (british) {
+    out = out
+      .replace(/eə/g, "ɛː")
+      .replace(/iə/g, "ɪə")
+      .replace(/əʊ/g, "Q");
+  } else {
+    out = out
+      .replace(/oʊ/g, "O")
+      .replace(/ɜːɹ/g, "ɜɹ")
+      .replace(/ɜː/g, "ɜɹ")
+      .replace(/ɪə/g, "iə")
+      .replace(/ː/g, "");
+  }
+  out = out.replace(/o/g, "ɔ").replace(/ɾ/g, "T").replace(/ʔ/g, "t");
+  return out;
+}
+
+// Curated case-sensitive overrides for known dictionary collisions and high-frequency proper nouns.
+const PHRASE_OVERRIDES_US = [
+  [/\bXi Jinping\b/g, "ʃi ʤˈɪnpɪŋ"],
+  [/\bLos Angeles\b/g, "lˌɑs ˈænʤəlɪs"],
+];
+const PHRASE_OVERRIDES_GB = [
+  [/\bXi Jinping\b/g, "ʃiː ʤˈɪnpɪŋ"],
+  [/\bLos Angeles\b/g, "lˌɒs ˈænʤəlɪs"],
+];
+
+const WORD_OVERRIDES_US = {
+  OpenAI: "ˈOpən ˌAˈI",
+  ChatGPT: "ʧˈæt ʤˌi pˌi tˈi",
+  Kokoro: "kˈOkəɹO",
+  Misaki: "mɪsˈɑki",
+  Nguyen: "wˈɪn",
+};
+const WORD_OVERRIDES_GB = {
+  OpenAI: "ˈQpən ˌAˈI",
+  ChatGPT: "ʧˈæt ʤˌiː pˌiː tˈiː",
+  Kokoro: "kˈQkəɹQ",
+  Misaki: "mɪsˈɑːki",
+  Nguyen: "wˈɪn",
+};
+
+const lexiconCache = new Map();
+let customLoader = null;
+
+/**
+ * Configure how gzipped Misaki lexicons (`us` | `gb`) are loaded in browser/worker environments.
+ * @param {(lang: "us"|"gb") => Promise<Record<string, string>>} fn
+ */
+export function setLexiconLoader(fn) {
+  customLoader = fn;
+}
+
+async function defaultLoadLexicon(lang) {
+  const url = new URL(`./lexicons/${lang}.json.gz`, import.meta.url);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Failed to load lexicon ${lang} (${res.status})`);
+  const stream = res.body.pipeThrough(new DecompressionStream("gzip"));
+  return new Response(stream).json();
+}
+
+export async function loadLexicon(language = "a") {
+  const key = language === "b" ? "gb" : "us";
+  if (lexiconCache.has(key)) return lexiconCache.get(key);
+  const promise = (customLoader ? customLoader(key) : defaultLoadLexicon(key)).catch((err) => {
+    lexiconCache.delete(key);
+    throw err;
+  });
+  lexiconCache.set(key, promise);
+  return promise;
+}
+
+function suffixS(stem, british) {
+  if (!stem) return null;
+  const last = stem[stem.length - 1];
+  if ("ptkfθ".includes(last)) return stem + "s";
+  if ("szʃʒʧʤ".includes(last)) return stem + (british ? "ɪ" : "ᵻ") + "z";
+  return stem + "z";
+}
+
+function suffixEd(stem, british) {
+  if (!stem) return null;
+  const last = stem[stem.length - 1];
+  if ("pkfθʃsʧ".includes(last)) return stem + "t";
+  if (last === "d") return stem + (british ? "ɪ" : "ᵻ") + "d";
+  if (last !== "t") return stem + "d";
+  if (british || stem.length < 2) return stem + "ɪd";
+  if (US_TAUS.has(stem[stem.length - 2])) return stem.slice(0, -1) + "ɾᵻd";
+  return stem + "ᵻd";
+}
+
+function suffixIng(stem, british) {
+  if (!stem) return null;
+  const last = stem[stem.length - 1];
+  if (british) {
+    if (last === "ə" || last === "ː") return null;
+  } else if (stem.length > 1 && last === "t" && US_TAUS.has(stem[stem.length - 2])) {
+    return stem.slice(0, -1) + "ɾɪŋ";
+  }
+  return stem + "ɪŋ";
+}
+
+function directLookup(dict, word) {
+  if (Object.prototype.hasOwnProperty.call(dict, word)) return dict[word];
+  const lower = word.toLowerCase();
+  if (lower !== word && Object.prototype.hasOwnProperty.call(dict, lower)) return dict[lower];
+  return null;
+}
+
+function lookupWord(dict, word, british) {
+  const overrides = british ? WORD_OVERRIDES_GB : WORD_OVERRIDES_US;
+  if (Object.prototype.hasOwnProperty.call(overrides, word)) return overrides[word];
+
+  const exact = directLookup(dict, word);
+  if (exact) return exact;
+
+  // Possessive / plural -s, -es (only after sibilants/o), -ies
+  const lower = word.toLowerCase();
+  if (lower.length >= 3 && lower.endsWith("s")) {
+    let base = null;
+    if (!lower.endsWith("ss")) base = directLookup(dict, word.slice(0, -1));
+    if (
+      !base &&
+      (lower.endsWith("'s") || (lower.length > 4 && /(?:[sxz]|[cs]h|o)es$/.test(lower)))
+    ) {
+      base = directLookup(dict, word.slice(0, -2));
+    }
+    if (!base && lower.length > 4 && lower.endsWith("ies")) {
+      base = directLookup(dict, word.slice(0, -3) + "y");
+    }
+    if (base) return suffixS(base, british);
+  }
+
+  // Past tense -d, -ed
+  if (lower.length >= 4 && lower.endsWith("d")) {
+    let base = null;
+    if (!lower.endsWith("dd")) base = directLookup(dict, word.slice(0, -1));
+    if (!base && lower.length > 4 && lower.endsWith("ed") && !lower.endsWith("eed")) {
+      base = directLookup(dict, word.slice(0, -2));
+    }
+    if (base) return suffixEd(base, british);
+  }
+
+  // -ing
+  if (lower.length >= 5 && lower.endsWith("ing")) {
+    const base = lower.length > 5 ? directLookup(dict, word.slice(0, -3)) : null;
+    if (base) return suffixIng(base, british);
+  }
+
+  // Hyphenated compounds where every part is known
+  if (word.includes("-") && word.length > 2) {
+    const parts = word.split("-").filter(Boolean);
+    if (parts.length > 1) {
+      const resolved = parts.map((p) => lookupWord(dict, p, british));
+      if (resolved.every(Boolean)) return resolved.join(" ");
+    }
+  }
+
+  return null;
+}
+
+function startsWithVowelPhoneme(ps) {
+  if (!ps) return false;
+  for (let i = 0; i < ps.length; i++) {
+    const ch = ps[i];
+    if (ch === "ˈ" || ch === "ˌ") continue;
+    return VOWELS.has(ch);
+  }
+  return false;
+}
+
+const TOKEN_RE = /[A-Za-z]+(?:['’-][A-Za-z]+)*|\d+(?:[.,]\d+)*|\S+/g;
+
+/**
+ * Phonemize a single punctuation-free clause using Misaki lexicons + grouped eSpeak fallback.
+ * @param {string} clause
+ * @param {"a"|"b"} language
+ * @param {(text: string, lang: string) => Promise<string>} espeakFallback
+ */
+export async function phonemizeClause(clause, language, espeakFallback) {
+  const british = language === "b";
+  const espeakLang = british ? "en" : "en-us";
+  const dict = await loadLexicon(language);
+
+  // Replace curated multi-word proper-noun phrases with unique sentinel tokens
+  const phraseOverrides = british ? PHRASE_OVERRIDES_GB : PHRASE_OVERRIDES_US;
+  const sentinels = new Map();
+  let text = clause;
+  let sIdx = 0;
+  for (const [re, ps] of phraseOverrides) {
+    text = text.replace(re, () => {
+      const key = `__OV${sIdx++}__`;
+      sentinels.set(key, ps);
+      return key;
+    });
+  }
+
+  const rawTokens = text.match(TOKEN_RE);
+  if (!rawTokens || rawTokens.length === 0) return "";
+
+  // First pass: resolve every token that hits Misaki or an override; mark OOV tokens as null
+  const items = rawTokens.map((tok) => {
+    if (sentinels.has(tok)) return { tok, ps: sentinels.get(tok), isThe: false };
+    if (tok === "a") return { tok, ps: "ɐ", isThe: false };
+    if (tok.toLowerCase() === "the") return { tok, ps: null, isThe: true };
+    if (/^[A-Za-z]/.test(tok) && !/\d/.test(tok)) {
+      const ps = lookupWord(dict, tok, british);
+      if (ps) return { tok, ps, isThe: false };
+    }
+    return { tok, ps: null, isThe: false };
+  });
+
+  // Second pass: batch consecutive OOV tokens into a single eSpeak call (preserves phrase stress)
+  const fallbackRuns = [];
+  let i = 0;
+  while (i < items.length) {
+    if (items[i].ps === null && !items[i].isThe) {
+      const start = i;
+      while (i < items.length && items[i].ps === null && !items[i].isThe) i++;
+      fallbackRuns.push({ start, end: i, text: items.slice(start, i).map((x) => x.tok).join(" ") });
+    } else {
+      i++;
+    }
+  }
+
+  if (fallbackRuns.length > 0) {
+    const resolved = await Promise.all(
+      fallbackRuns.map(async (run) => {
+        const raw = await espeakFallback(run.text, espeakLang);
+        return espeakToMisaki(raw, british);
+      }),
+    );
+    for (let r = 0; r < fallbackRuns.length; r++) {
+      const run = fallbackRuns[r];
+      items[run.start].ps = resolved[r];
+      for (let k = run.start + 1; k < run.end; k++) items[k].ps = "";
+    }
+  }
+
+  // Third pass: resolve "the" using the following token's phoneme (ðə vs ði)
+  for (let idx = 0; idx < items.length; idx++) {
+    if (!items[idx].isThe) continue;
+    let nextPs = "";
+    for (let j = idx + 1; j < items.length; j++) {
+      if (items[j].ps) {
+        nextPs = items[j].ps;
+        break;
+      }
+    }
+    items[idx].ps = startsWithVowelPhoneme(nextPs) ? "ði" : "ðə";
+  }
+
+  return items.map((x) => x.ps).filter(Boolean).join(" ");
+}

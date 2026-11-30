@@ -1,6 +1,9 @@
-// Text normalisation + phonemisation for Kokoro. Adapted from kokoro-js (hexgrad/kokoro, Apache-2.0),
-// which in turn mirrors the reference Python implementation. Uses the pure-JS eSpeak-NG port "phonemizer".
+// Text normalisation + phonemisation for Kokoro.
+// Uses official Misaki US/GB lexicons (hexgrad/misaki, Apache-2.0) with automatic E2M-mapped
+// eSpeak-NG ("phonemizer") fallback for out-of-vocabulary words, proper nouns, and numbers.
 import { phonemize as espeakng } from "phonemizer";
+import { phonemizeClause, espeakToMisaki, loadLexicon, setLexiconLoader } from "./misaki.js";
+export { loadLexicon, setLexiconLoader };
 
 function split(text, regex) {
   const result = [];
@@ -111,6 +114,10 @@ function escapeRegExp(s) {
 const PUNCTUATION = ';:,.!?¡¿—…"«»“”(){}[]';
 const PUNCTUATION_PATTERN = new RegExp(`(\\s*[${escapeRegExp(PUNCTUATION)}]+\\s*)+`, "g");
 
+async function espeakRaw(text, lang) {
+  return (await espeakng(text, lang)).join(" ");
+}
+
 /**
  * @param {string} text
  * @param {"a"|"b"} language "a" = American English, "b" = British English
@@ -118,20 +125,35 @@ const PUNCTUATION_PATTERN = new RegExp(`(\\s*[${escapeRegExp(PUNCTUATION)}]+\\s*
 export async function phonemize(text, language = "a", norm = true) {
   if (norm) text = normalize_text(text);
   const sections = split(text, PUNCTUATION_PATTERN);
-  const lang = language === "a" ? "en-us" : "en";
+  const british = language === "b";
+  const lang = british ? "en" : "en-us";
+
+  let useMisaki = true;
+  try {
+    await loadLexicon(language);
+  } catch {
+    useMisaki = false;
+  }
+
   const ps = (
-    await Promise.all(sections.map(async ({ match, text }) => (match ? text : (await espeakng(text, lang)).join(" "))))
+    await Promise.all(
+      sections.map(async ({ match, text: seg }) => {
+        if (match) return seg;
+        if (useMisaki) return phonemizeClause(seg, language, espeakRaw);
+        return espeakToMisaki(await espeakRaw(seg, lang), british);
+      }),
+    )
   ).join("");
 
   let processed = ps
-    .replace(/kəkˈoːɹoʊ/g, "kˈoʊkəɹoʊ")
-    .replace(/kəkˈɔːɹəʊ/g, "kˈəʊkəɹəʊ")
+    .replace(/kəkˈoːɹoʊ/g, "kˈOkəɹO")
+    .replace(/kəkˈɔːɹəʊ/g, "kˈQkəɹQ")
     .replace(/ʲ/g, "j")
     .replace(/r/g, "ɹ")
     .replace(/x/g, "k")
     .replace(/ɬ/g, "l")
     .replace(/(?<=[a-zɹː])(?=hˈʌndɹɪd)/g, " ")
     .replace(/ z(?=[;:,.!?¡¿—…"«»“” ]|$)/g, "z");
-  if (language === "a") processed = processed.replace(/(?<=nˈaɪn)ti(?!ː)/g, "di");
+  if (language === "a") processed = processed.replace(/(?<=nˈIn)ti(?!ː)/g, "di");
   return processed.trim();
 }

@@ -15,6 +15,12 @@ const engine = new KokoroEngine({
     if (!res.ok) throw new Error(`Voice "${id}" not bundled (${res.status})`);
     return res.arrayBuffer();
   },
+  loadLexicon: async (lang) => {
+    const res = await fetch(new URL(`lexicons/${lang}.json.gz`, base));
+    if (!res.ok) throw new Error(`Lexicon "${lang}" not bundled (${res.status})`);
+    const stream = res.body.pipeThrough(new DecompressionStream("gzip"));
+    return new Response(stream).json();
+  },
   wasmPaths: new URL("ort/", base).href,
 });
 

@@ -4,7 +4,7 @@
 //  - Optional voice blending (weighted mix of two style vectors)
 //  - Reuses browser Cache Storage ("transformers-cache") for model weights
 //  - Trailing/leading silence trimming for gapless sentence playback
-import { phonemize } from "./phonemize.js";
+import { phonemize, loadLexicon, setLexiconLoader } from "./phonemize.js";
 import { SAMPLE_RATE, trimSilence } from "./audio.js";
 export { SAMPLE_RATE, trimSilence, encodeWav } from "./audio.js";
 
@@ -130,9 +130,10 @@ export class KokoroEngine {
    * @param {(id:string)=>Promise<ArrayBuffer>} opts.loadVoice loads a `<voice>.bin` style file
    * @param {string} [opts.wasmPaths] directory holding the onnxruntime wasm/mjs files
    */
-  constructor({ loadVoice, wasmPaths }) {
+  constructor({ loadVoice, loadLexicon: lexiconLoader, wasmPaths }) {
     this.loadVoice = loadVoice;
     this.wasmPaths = wasmPaths;
+    if (lexiconLoader) setLexiconLoader(lexiconLoader);
     this.session = null;
     this.ort = null;
     this.device = null;
@@ -162,6 +163,9 @@ export class KokoroEngine {
     ort.env.wasm.numThreads = isolated ? (numThreads || Math.max(1, Math.min(12, hw - 1))) : 1;
     ort.env.wasm.proxy = false;
     if (ort.env.webgpu) ort.env.webgpu.powerPreference = "high-performance";
+
+    // Preload default US Misaki lexicon in parallel with model load so first sentence adds 0ms.
+    loadLexicon("a").catch(() => {});
 
     const bytes = await fetchModelBytes(dtype, progress);
     const executionProviders =
