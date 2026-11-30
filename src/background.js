@@ -173,10 +173,12 @@ async function route(msg, sender) {
       return { state, readingTabId };
     }
     case "ui:readPage": {
+      ensureOffscreen("readPage").catch(() => {});
       const tab = await activeTab();
       return tabAction(tab.id, "readPage", { mode: msg.mode });
     }
     case "ui:readSelection": {
+      ensureOffscreen("readSelection").catch(() => {});
       const tab = await activeTab();
       return tabAction(tab.id, "readSelection");
     }

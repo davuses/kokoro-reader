@@ -251,6 +251,7 @@ function audioContext() {
 // ---------- playback session ----------
 let session = null;
 let epoch = 0;
+let engineRtf = null; // rolling EMA of steady-state synthesis ms / audio ms
 const cache = new Map(); // key -> Float32Array
 
 function voiceKey() {
@@ -428,8 +429,13 @@ async function pump() {
         const res = await ensureAudio(idx, myEpoch);
         audio = res.audio;
         if (s.genStats && session === s && res.ms > 0) {
+          const itemSec = audio.length / SAMPLE_RATE;
           s.genStats.genMs += res.ms;
-          s.genStats.audioSec += audio.length / SAMPLE_RATE;
+          s.genStats.audioSec += itemSec;
+          if (itemSec >= 1.5 && (s.started || idx > 0)) {
+            const itemRtf = res.ms / 1000 / itemSec;
+            engineRtf = engineRtf === null ? itemRtf : engineRtf * 0.65 + itemRtf * 0.35;
+          }
         }
         s.failures = 0;
       } catch (err) {
@@ -449,14 +455,16 @@ async function pump() {
       s.generatedUpTo = idx;
       s.ready.push({ idx, audio });
       if (!s.started && s.ready.length >= s.prebuffer && s.genStats && s.genStats.audioSec > 0) {
-        // Time-budget zero-stutter check: only start when buffered audio covers the estimated
-        // synthesis time of the next item (with a safety margin).
+        // Time-budget zero-stutter check using steady-state engineRtf (avoiding false prebuffering
+        // from a one-time cold JIT/shader compile spike on item #0).
         const nextItem = s.items[idx + 1];
         if (nextItem) {
-          const ratio = Math.min(2.5, Math.max(0.28, s.genStats.genMs / 1000 / s.genStats.audioSec));
+          const curRatio = s.genStats.genMs / 1000 / s.genStats.audioSec;
+          const baseRtf = engineRtf ?? (model.device === "webgpu" ? 0.3 : 0.45);
+          const ratio = Math.min(2.5, Math.max(0.25, s.ready.length === 1 ? Math.min(curRatio, baseRtf * 1.15) : curRatio));
           const bufSec = s.ready.reduce((sum, item) => sum + item.audio.length / SAMPLE_RATE, 0);
-          const nextAudioEstSec = Math.max(1.5, nextItem.text.length / 13.5);
-          const margin = model.device === "webgpu" ? 1.3 : 1.25;
+          const nextAudioEstSec = Math.max(1.2, nextItem.text.length / 15.5);
+          const margin = 1.15;
           const neededSec = nextAudioEstSec * ratio * margin;
           const maxPre = Math.min((settings.lookahead ?? 8) + 1, s.items.length);
           if (bufSec < neededSec && s.prebuffer < maxPre) {
