@@ -24,6 +24,29 @@ function fmtMB(b) {
   return `${(b / 1048576).toFixed(0)} MB`;
 }
 
+function cleanCopy(text) {
+  return (text || "").replace(/\s*—\s*/g, ", ");
+}
+
+function fmtSpeed(value) {
+  const n = Number(value);
+  return `${n.toFixed(2).replace(/0$/, "")}×`;
+}
+
+function syncSpeedUI(value) {
+  const n = Number(value);
+  const input = $("#speed");
+  const min = Number(input.min);
+  const max = Number(input.max);
+  const pct = ((n - min) / (max - min)) * 100;
+  input.value = String(n);
+  input.style.setProperty("--pct", `${Math.max(0, Math.min(100, pct))}%`);
+  $("#speed-val").textContent = fmtSpeed(n);
+  document.querySelectorAll(".speed-tick").forEach((btn) => {
+    btn.classList.toggle("is-active", Math.abs(Number(btn.dataset.speed) - n) < 0.001);
+  });
+}
+
 // ---------- voice UI ----------
 function buildVoiceSelect() {
   const sel = $("#voice");
@@ -35,28 +58,37 @@ function buildVoiceSelect() {
       if (v.gender !== gender) continue;
       const opt = document.createElement("option");
       opt.value = id;
-      opt.textContent = `${v.name} — ${v.accent} · grade ${v.grade}`;
+      opt.textContent = `${v.name} · ${v.accent} (${v.grade})`;
       og.appendChild(opt);
     }
     sel.appendChild(og);
   }
   sel.value = settings.voice;
-  $("#voice-tagline").textContent = VOICES[settings.voice]?.tagline || "";
+  $("#voice-tagline").textContent = cleanCopy(VOICES[settings.voice]?.tagline);
   sel.addEventListener("change", async () => {
     settings = await saveSettings({ voice: sel.value });
-    $("#voice-tagline").textContent = VOICES[sel.value]?.tagline || "";
+    $("#voice-tagline").textContent = cleanCopy(VOICES[sel.value]?.tagline);
   });
 }
 
 function bindSpeed() {
   const input = $("#speed");
-  const val = $("#speed-val");
-  input.value = settings.speed;
-  val.textContent = `${Number(settings.speed).toFixed(2).replace(/0$/, "")}×`;
-  input.addEventListener("input", () => (val.textContent = `${Number(input.value).toFixed(2).replace(/0$/, "")}×`));
+  syncSpeedUI(settings.speed);
+  input.addEventListener("input", () => syncSpeedUI(input.value));
   input.addEventListener("change", async () => {
     settings = await saveSettings({ speed: Number(input.value) });
   });
+  document.querySelectorAll(".speed-tick").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const next = Number(btn.dataset.speed);
+      syncSpeedUI(next);
+      settings = await saveSettings({ speed: next });
+    });
+  });
+}
+
+function syncReadModeHint() {
+  $("#read-mode-hint").textContent = settings.extraction === "smart" ? "Main content" : "Full page";
 }
 
 // ---------- render ----------
@@ -70,42 +102,43 @@ function render() {
   const devFull = activeDevice === "webgpu" ? "GPU (WebGPU)" : "CPU (WASM)";
 
   const chip = $("#engine-chip");
-  chip.className = "chip";
+  chip.className = "engine-status";
   if (m.status === "ready") {
-    chip.textContent = `${devLabel} · ${activeDtype} · ready`;
+    chip.textContent = `${devLabel} · ${activeDtype} · Ready`;
     chip.title = `Running on ${devFull} (${activeDtype})`;
+    chip.classList.add("is-ready");
   } else if (m.status === "loading") {
-    chip.textContent = `${devLabel} · ${m.progress?.pct ?? 0}%`;
+    chip.textContent = `${devLabel} · Loading ${m.progress?.pct ?? 0}%`;
     chip.title = `Loading model on ${devFull}`;
-    chip.classList.add("warn");
+    chip.classList.add("is-warn");
   } else if (m.status === "error") {
-    chip.textContent = `${devLabel} · error`;
+    chip.textContent = `${devLabel} · Error`;
     chip.title = m.error || "Engine error";
-    chip.classList.add("err");
+    chip.classList.add("is-err");
   } else if (m.cached) {
-    chip.textContent = `${devLabel} · idle`;
-    chip.title = `${devFull} (${activeDtype}) — cached, loads on demand`;
+    chip.textContent = `${devLabel} · Idle`;
+    chip.title = `${devFull} (${activeDtype}), cached and loads on demand`;
   } else {
-    chip.textContent = `${devLabel} · not downloaded`;
+    chip.textContent = `${devLabel} · Not downloaded`;
     chip.title = `Will run on ${devFull} (${activeDtype}) once downloaded`;
-    chip.classList.add("warn");
+    chip.classList.add("is-warn");
   }
 
   const mp = $("#model-panel");
-  // The panel only matters before the first download, while downloading, or on error. "Idle" is the normal resting state.
   const showModel = m.status === "loading" || m.status === "error" || (m.status !== "ready" && !m.cached);
   mp.hidden = !showModel;
+  mp.classList.toggle("is-err", m.status === "error");
   if (showModel) {
     if (m.status === "loading") {
       const p = m.progress || {};
-      $("#model-text").textContent = `Downloading the voice model… ${p.estimated ? `about ${p.pct}%` : `${p.pct ?? 0}%`} (${fmtMB(p.loaded || 0)}${p.total && !p.estimated ? ` of ${fmtMB(p.total)}` : ""})`;
+      $("#model-text").textContent = `Downloading voice model… ${p.estimated ? `about ${p.pct}%` : `${p.pct ?? 0}%`} (${fmtMB(p.loaded || 0)}${p.total && !p.estimated ? ` of ${fmtMB(p.total)}` : ""})`;
       $("#btn-load").hidden = true;
     } else if (m.status === "error") {
-      $("#model-text").textContent = `Could not load the model: ${m.error}`;
+      $("#model-text").textContent = `Could not load model: ${m.error}`;
       $("#btn-load").hidden = false;
       $("#btn-load").textContent = "Retry";
     } else {
-      $("#model-text").textContent = "The voice model is downloaded once (≈90–330 MB) and cached on this device.";
+      $("#model-text").textContent = "Voice model downloads once (90 to 330 MB) and stays cached on this device.";
       $("#btn-load").hidden = false;
       $("#btn-load").textContent = "Load model";
     }
@@ -113,7 +146,7 @@ function render() {
   }
   const note = $("#model-note");
   note.hidden = !m.note;
-  note.textContent = m.note || "";
+  note.textContent = cleanCopy(m.note);
 
   const s = state.session;
   const np = $("#now-playing");
@@ -123,20 +156,23 @@ function render() {
     $("#np-title").textContent = s.title || "";
     $("#np-text").textContent = s.text || "";
     $("#np-fill").style.width = `${(s.index / Math.max(1, s.total)) * 100}%`;
-    const label = s.status === "buffering" ? (s.preparing ? "Preparing audio…" : "Synthesizing…") : s.status === "paused" ? "Paused" : "Reading";
+    const label = s.status === "buffering" ? (s.preparing ? "Preparing…" : "Synthesizing…") : s.status === "paused" ? "Paused" : "Reading";
     $("#np-status").textContent = `${label} · ${s.index + 1} / ${s.total}`;
     $("#np-toggle").innerHTML =
       s.status === "paused"
-        ? '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'
-        : '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>';
+        ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>'
+        : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>';
   }
 
   const ex = state.export;
-  $("#export-status").textContent = ex ? `Rendering ${ex.index} / ${ex.total}…` : "";
+  $("#export-status").textContent = ex ? `${ex.index} / ${ex.total}` : "";
   $("#btn-cancel-export").hidden = !ex;
   $("#btn-export").disabled = !!ex;
 
-  if (state.settings?.voice && state.settings.voice !== $("#voice").value) $("#voice").value = state.settings.voice;
+  if (state.settings?.voice && state.settings.voice !== $("#voice").value) {
+    $("#voice").value = state.settings.voice;
+    $("#voice-tagline").textContent = cleanCopy(VOICES[state.settings.voice]?.tagline);
+  }
 }
 
 // ---------- actions ----------
@@ -185,15 +221,17 @@ function bindActions() {
   $("#btn-export").addEventListener("click", () =>
     act(async () => {
       const r = await bg({ type: "ui:exportWav", mode: settings.extraction });
-      $("#export-status").textContent = `Rendering 0 / ${r.total}…`;
+      $("#export-status").textContent = `0 / ${r.total}`;
     }),
   );
   $("#btn-cancel-export").addEventListener("click", () => act(() => bg({ type: "ui:cancelExport" })));
-  document.querySelectorAll("#now-playing button[data-act]").forEach((b) => b.addEventListener("click", () => act(() => bg({ type: "ui:control", action: b.dataset.act }))));
+  document
+    .querySelectorAll("#now-playing button[data-act]")
+    .forEach((b) => b.addEventListener("click", () => act(() => bg({ type: "ui:control", action: b.dataset.act }))));
   $("#np-bar").addEventListener("click", (e) => {
     if (!state?.session) return;
     const r = e.currentTarget.getBoundingClientRect();
-    const idx = Math.floor(((e.clientX - r.left) / r.width) * state.session.total);
+    const idx = Math.max(0, Math.min(state.session.total - 1, Math.floor(((e.clientX - r.left) / r.width) * state.session.total)));
     act(() => bg({ type: "ui:control", action: "seekTo", index: idx }));
   });
 }
@@ -209,7 +247,7 @@ async function init() {
   buildVoiceSelect();
   bindSpeed();
   bindActions();
-  $("#read-mode-hint").textContent = settings.extraction === "smart" ? "main content · highlights as it reads" : "everything on the page";
+  syncReadModeHint();
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg?.target === "popup" && msg.type === "state") {
@@ -219,7 +257,12 @@ async function init() {
   });
   chrome.storage.onChanged.addListener(async () => {
     settings = await getSettings();
-    $("#read-mode-hint").textContent = settings.extraction === "smart" ? "main content · highlights as it reads" : "everything on the page";
+    syncReadModeHint();
+    syncSpeedUI(settings.speed);
+    if (settings.voice && settings.voice !== $("#voice").value) {
+      $("#voice").value = settings.voice;
+      $("#voice-tagline").textContent = cleanCopy(VOICES[settings.voice]?.tagline);
+    }
     render();
   });
 
@@ -233,14 +276,17 @@ async function init() {
   }
   try {
     const info = await bg({ type: "ui:pageInfo" });
+    const selHint = $("#sel-hint");
     if (info?.error) {
-      $("#sel-hint").textContent = "unavailable here";
+      selHint.textContent = "Unavailable";
+      selHint.classList.remove("has-sel");
       $("#btn-read").disabled = true;
       $("#btn-pick").disabled = true;
       $("#btn-selection").disabled = true;
-      showError("Chrome doesn't let extensions run on this page (e.g. chrome:// pages or the Web Store).");
+      showError("Chrome does not allow extensions to run on this page (such as chrome:// pages or the Web Store).");
     } else {
-      $("#sel-hint").textContent = info.hasSelection ? "text is selected ✓" : "select text first";
+      selHint.textContent = info.hasSelection ? "Text selected" : "Select text first";
+      selHint.classList.toggle("has-sel", !!info.hasSelection);
     }
   } catch {}
 }

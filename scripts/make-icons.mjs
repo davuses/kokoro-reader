@@ -81,8 +81,8 @@ function render(size) {
           const x = (px + (sx + 0.5) / ss) / size;
           const y = (py + (sy + 0.5) / ss) / size;
           if (!inRoundedRect(x, y, 0.22)) continue;
-          // background gradient
-          let cr = 109 + (124 - 109) * x, cg = 40 + (58 - 40) * x, cb = 217 + (237 - 217) * y;
+          // Signal Vermilion background gradient (#d94626 -> #ef5a38)
+          let cr = 217 + (239 - 217) * x, cg = 70 + (90 - 70) * x, cb = 38 + (56 - 38) * y;
           if (inSpeaker(x, y) || inWave(x, y, 0.2, 0.055) || inWave(x, y, 0.3, 0.055)) {
             cr = 255; cg = 255; cb = 255;
           }

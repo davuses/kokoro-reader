@@ -22,8 +22,27 @@ function toast(msg) {
   toastTimer = setTimeout(() => (t.hidden = true), 2500);
 }
 
+let saveTimer;
+function flashSaved() {
+  const el = $("#save-indicator");
+  if (!el) return;
+  el.textContent = "Saved";
+  el.classList.add("is-visible");
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => el.classList.remove("is-visible"), 1400);
+}
+
 function fmtMB(b) {
   return `${(b / 1048576).toFixed(0)} MB`;
+}
+
+function syncRangeFill(el) {
+  if (!el || el.type !== "range") return;
+  const min = Number(el.min || 0);
+  const max = Number(el.max || 100);
+  const val = Number(el.value);
+  const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+  el.style.setProperty("--pct", `${Math.max(0, Math.min(100, pct))}%`);
 }
 
 function fillVoices(sel, includeNone) {
@@ -41,7 +60,7 @@ function fillVoices(sel, includeNone) {
       if (v.gender !== gender) continue;
       const o = document.createElement("option");
       o.value = id;
-      o.textContent = `${v.name} — ${v.accent} · grade ${v.grade}`;
+      o.textContent = `${v.name} · ${v.accent} · grade ${v.grade}`;
       og.appendChild(o);
     }
     sel.appendChild(og);
@@ -60,49 +79,113 @@ function bind(id, { type = "value", parse = (v) => v } = {}) {
   if (type === "checkbox") el.checked = !!settings[id];
   else el.value = String(settings[id]);
   if (RANGE_FMT[id]) $(`#${id}-val`).textContent = RANGE_FMT[id](settings[id]);
+  if (el.type === "range") syncRangeFill(el);
   const handler = async () => {
     const val = type === "checkbox" ? el.checked : parse(el.value);
     settings = await saveSettings({ [id]: val });
     if (RANGE_FMT[id]) $(`#${id}-val`).textContent = RANGE_FMT[id](val);
+    if (el.type === "range") syncRangeFill(el);
     afterChange(id);
+    flashSaved();
   };
   el.addEventListener("change", handler);
-  if (el.type === "range") el.addEventListener("input", () => RANGE_FMT[id] && ($(`#${id}-val`).textContent = RANGE_FMT[id](el.value)));
+  if (el.type === "range") {
+    el.addEventListener("input", () => {
+      if (RANGE_FMT[id]) $(`#${id}-val`).textContent = RANGE_FMT[id](el.value);
+      syncRangeFill(el);
+    });
+  }
 }
 
 function afterChange(id) {
-  if (id === "voice") $("#voice-tagline").textContent = VOICES[settings.voice]?.tagline || "";
-  if (id === "blendVoice") $("#blend-ratio-field").style.opacity = settings.blendVoice === "none" ? 0.5 : 1;
+  if (id === "voice") {
+    const tagline = VOICES[settings.voice]?.tagline || "";
+    $("#voice-tagline").textContent = tagline.replace(/\s*—\s*/g, ", ");
+  }
+  if (id === "blendVoice") {
+    const disabled = settings.blendVoice === "none";
+    $("#blend-ratio-field").style.opacity = disabled ? "0.45" : "1";
+    $("#blendRatio").disabled = disabled;
+  }
+}
+
+function setupNavHighlight() {
+  const links = Array.from(document.querySelectorAll(".rail-nav .nav-link"));
+  const sections = links
+    .map((a) => document.querySelector(a.getAttribute("href")))
+    .filter(Boolean);
+  if (!sections.length) return;
+
+  const setActive = (id) => {
+    for (const a of links) {
+      a.classList.toggle("is-active", a.getAttribute("href") === `#${id}`);
+    }
+  };
+
+  for (const a of links) {
+    a.addEventListener("click", () => {
+      const targetId = a.getAttribute("href")?.slice(1);
+      if (targetId) setActive(targetId);
+    });
+  }
+
+  if ("IntersectionObserver" in window) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible.length) setActive(visible[0].target.id);
+      },
+      { rootMargin: "-18% 0px -65% 0px", threshold: 0 }
+    );
+    for (const s of sections) observer.observe(s);
+  }
 }
 
 function render() {
   if (!state) return;
   const m = state.model || {};
-  const chip = $("#engine-chip");
-  chip.className = "chip";
-  if (m.status === "ready") chip.textContent = `${(m.device || "").toUpperCase()} · ${m.dtype} · ready`;
-  else if (m.status === "loading") {
-    chip.textContent = `Loading ${m.progress?.pct ?? 0}%`;
-    chip.classList.add("warn");
+  const statusEl = $("#engine-status");
+  const labelEl = statusEl.querySelector(".status-label");
+  statusEl.className = "engine-status";
+  if (m.status === "ready") {
+    statusEl.classList.add("is-ready");
+    labelEl.textContent = `${(m.device || "").toUpperCase()} · ${m.dtype} · ready`;
+  } else if (m.status === "loading") {
+    statusEl.classList.add("is-loading");
+    labelEl.textContent = `Loading ${m.progress?.pct ?? 0}%`;
   } else if (m.status === "error") {
-    chip.textContent = "Engine error";
-    chip.classList.add("err");
+    statusEl.classList.add("is-error");
+    labelEl.textContent = "Engine error";
   } else {
-    chip.textContent = "Model not loaded";
-    chip.classList.add("warn");
+    statusEl.classList.add("is-idle");
+    labelEl.textContent = "Model not loaded";
   }
+
   let text;
-  if (m.status === "ready") text = `Model loaded on ${(m.device || "").toUpperCase()} (${m.dtype}).${m.idleUnload ? ` Frees memory after ${m.idleUnload} min idle.` : ""}`;
-  else if (m.status === "loading") {
+  if (m.status === "ready") {
+    text = `Model loaded on ${(m.device || "").toUpperCase()} (${m.dtype}).${m.idleUnload ? ` Frees memory after ${m.idleUnload} min idle.` : ""}`;
+  } else if (m.status === "loading") {
     const p = m.progress || {};
     text = `Downloading… ${p.estimated ? `about ${p.pct}%` : `${p.pct ?? 0}%`} (${fmtMB(p.loaded || 0)}${p.total && !p.estimated ? ` of ${fmtMB(p.total)}` : ""})`;
+  } else if (m.status === "error") {
+    text = `Error: ${m.error}`;
+  } else {
+    text = m.cached
+      ? "Model not loaded (idle). It loads automatically when you start reading."
+      : "Model not downloaded yet.";
   }
-  else if (m.status === "error") text = `Error: ${m.error}`;
-  else text = m.cached ? "Model not loaded (idle). It loads automatically when you start reading." : "Model not downloaded yet.";
+
   $("#model-text").textContent = text;
   $("#model-bar").style.width = `${m.status === "loading" ? m.progress?.pct ?? 0 : m.status === "ready" ? 100 : 0}%`;
   $("#model-note").textContent = m.note || "";
-  $("#gpu-hint").textContent = m.webgpu === true ? "WebGPU is available on this device." : m.webgpu === false ? "WebGPU is not available here — WASM (CPU) will be used." : "";
+  $("#gpu-hint").textContent =
+    m.webgpu === true
+      ? "WebGPU is available on this device."
+      : m.webgpu === false
+        ? "WebGPU is not available here; WASM (CPU) will be used."
+        : "";
   $("#btn-load").disabled = m.status === "loading" || m.status === "ready";
   $("#btn-unload").disabled = m.status !== "ready";
 }
@@ -110,14 +193,20 @@ function render() {
 async function refreshCache() {
   try {
     const info = await bg({ type: "ui:cacheInfo" });
-    if (info.error) $("#cache-text").textContent = `Browser storage unavailable — the model will be re-downloaded each session (${info.error})`;
-    else $("#cache-text").textContent = info.entries ? `Cached model files: ${info.entries} (${fmtMB(info.bytes)})` : "No model files cached yet.";
+    if (info.error) {
+      $("#cache-text").textContent = `Browser storage unavailable; the model will be re-downloaded each session (${info.error})`;
+    } else {
+      $("#cache-text").textContent = info.entries
+        ? `Cached model files: ${info.entries} (${fmtMB(info.bytes)})`
+        : "No model files cached yet.";
+    }
   } catch (e) {
     $("#cache-text").textContent = "";
   }
 }
 
 async function init() {
+  setupNavHighlight();
   settings = await getSettings();
   fillVoices($("#voice"), false);
   fillVoices($("#blendVoice"), true);

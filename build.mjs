@@ -33,6 +33,8 @@ async function copyStatic() {
   await cp(path.join(root, "src/popup/popup.css"), path.join(dist, "popup/popup.css"));
   await cp(path.join(root, "src/options/options.html"), path.join(dist, "options/options.html"));
   await cp(path.join(root, "src/options/options.css"), path.join(dist, "options/options.css"));
+  await cp(path.join(root, "src/shared/tokens.css"), path.join(dist, "shared/tokens.css"));
+  await cp(path.join(root, "src/fonts"), path.join(dist, "fonts"), { recursive: true });
   await cp(path.join(root, "src/offscreen/offscreen.html"), path.join(dist, "offscreen/offscreen.html"));
   await cp(path.join(root, "src/content/content.css"), path.join(dist, "content.css"));
   await cp(path.join(root, "src/icons"), path.join(dist, "icons"), { recursive: true });
