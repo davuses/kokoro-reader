@@ -258,18 +258,57 @@ function voiceKey() {
   return `${settings.voice}${blend}@${settings.speed}`;
 }
 
+/** Split long opening sentences (>90 chars) at natural clause pauses so audio starts sooner without stutters. */
+function splitOpeningClauses(text) {
+  if (text.length <= 90) return [text];
+  const parts = [];
+  let rest = text.trim();
+  while (rest.length > 90) {
+    // Look for a natural clause boundary between char 35 and 95
+    const win = rest.slice(0, 96);
+    let cut = -1;
+    for (const re of [/[;:—–]\s/g, /,\s/g]) {
+      let m;
+      while ((m = re.exec(win)) !== null) {
+        if (m.index >= 35 && rest.length - (m.index + m[0].length) >= 25) {
+          cut = m.index + m[0].length;
+        }
+      }
+      if (cut > 0) break;
+    }
+    if (cut < 0) break;
+    parts.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) parts.push(rest);
+  return parts.length ? parts : [text];
+}
+
+function buildItems(chunks, startIndex) {
+  const items = [];
+  for (let ci = startIndex; ci < chunks.length; ci++) {
+    const clauses = ci <= startIndex + 1 ? splitOpeningClauses(chunks[ci].text) : [chunks[ci].text];
+    for (let si = 0; si < clauses.length; si++) {
+      items.push({ chunkIdx: ci, subIdx: si, text: clauses[si], isLastOfChunk: si === clauses.length - 1 });
+    }
+  }
+  return items;
+}
+
 function newSession({ tabId, chunks, startIndex, title }) {
   return {
     tabId,
     title: title || "",
     chunks, // [{text}]
+    items: [], // [{chunkIdx, subIdx, text, isLastOfChunk}]
+    itemPos: 0, // currently playing index in items
     index: Math.min(Math.max(0, startIndex || 0), chunks.length - 1),
     status: "buffering", // buffering | playing | paused | ended | stopped
-    sources: new Map(), // idx -> {src, startAt, duration}
+    sources: new Map(), // itemIdx -> {src, startAt, duration, chunkIdx, isLastOfChunk}
     playhead: 0,
-    generatedUpTo: -1, // highest chunk index whose audio has been generated
-    ready: [], // generated-but-not-yet-scheduled chunks (prebuffer phase)
-    prebuffer: 1, // how many chunks to have ready before the first one starts playing
+    generatedUpTo: -1, // highest itemIdx whose audio has been generated
+    ready: [], // generated-but-not-yet-scheduled items (prebuffer phase)
+    prebuffer: 1, // how many items to have ready before the first one starts playing
     started: false,
     failures: 0,
     pumping: false,
@@ -305,11 +344,13 @@ async function startFrom(index, { prebuffer = 1 } = {}) {
   if (c.state === "suspended") await c.resume().catch(() => {});
   const s = session;
   s.index = index;
+  s.items = buildItems(s.chunks, index);
+  s.itemPos = 0;
   s.playhead = c.currentTime + 0.02;
-  s.generatedUpTo = index - 1;
+  s.generatedUpTo = -1;
   s.ready = [];
   s.started = false;
-  s.prebuffer = Math.max(1, Math.min(prebuffer, (settings.lookahead ?? 8) + 1, s.chunks.length - index));
+  s.prebuffer = Math.max(1, Math.min(prebuffer, (settings.lookahead ?? 8) + 1, s.items.length));
   s.genStats = { genMs: 0, audioSec: 0 };
   s.status = "buffering";
   emitState();
@@ -340,11 +381,12 @@ function stopSession(status = "stopped", emit = true) {
   if (emit) emitState({ endedSession: { tabId: s.tabId, status } });
 }
 
-async function ensureAudio(idx, myEpoch) {
-  const key = `${idx}|${voiceKey()}`;
+async function ensureAudio(itemIdx, myEpoch) {
+  const item = session.items[itemIdx];
+  const key = `${item.chunkIdx}:${item.subIdx}|${voiceKey()}`;
   if (cache.has(key)) return { audio: cache.get(key), ms: 0 };
   if (model.status !== "ready") await ensureModel(); // e.g. unloaded during a long pause
-  const text = toSpeechText(session.chunks[idx].text);
+  const text = toSpeechText(item.text);
   const r = await call({
     type: "generate",
     epoch: myEpoch,
@@ -355,8 +397,8 @@ async function ensureAudio(idx, myEpoch) {
   // Evict audio we've already played.
   if (session) {
     for (const k of cache.keys()) {
-      const i = Number(k.split("|")[0]);
-      if (i < session.index - 1) cache.delete(k);
+      const ci = Number(k.split(":")[0]);
+      if (ci < session.index - 1) cache.delete(k);
     }
   }
   return { audio: r.audio, ms: r.ms || 0 };
@@ -368,14 +410,14 @@ async function pump() {
   const myEpoch = epoch;
   const s = session;
   const flushReady = () => {
-    for (const { idx, audio } of s.ready) scheduleChunk(idx, audio);
+    for (const { idx, audio } of s.ready) scheduleItem(idx, audio);
     s.ready = [];
     s.started = true;
   };
   try {
     while (session === s && epoch === myEpoch) {
       const idx = s.generatedUpTo + 1;
-      if (idx >= s.chunks.length || idx - s.index > (settings.lookahead ?? 8)) {
+      if (idx >= s.items.length || idx - s.itemPos > (settings.lookahead ?? 8)) {
         if (s.ready.length) flushReady(); // nothing more to generate right now → start whatever we have
         break;
       }
@@ -390,7 +432,7 @@ async function pump() {
         s.failures = 0;
       } catch (err) {
         if (err?.cancelled || session !== s || epoch !== myEpoch) return;
-        console.warn("generation failed for chunk", idx, err);
+        console.warn("generation failed for item", idx, err);
         s.failures = (s.failures || 0) + 1;
         if (s.failures >= 3) {
           // Something is wrong with the engine (GPU lost, worker crashed…) — stop instead of silently skipping everything.
@@ -399,29 +441,29 @@ async function pump() {
           emitState({ endedSession: { tabId, status: "error" }, error: `Speech synthesis failed: ${trimErr(err)}. Try Settings → Reload model, or switch the compute device to CPU.` });
           return;
         }
-        audio = new Float32Array(0); // skip this chunk but keep going
+        audio = new Float32Array(0); // skip this item but keep going
       }
       if (session !== s || epoch !== myEpoch) return;
       s.generatedUpTo = idx;
       s.ready.push({ idx, audio });
       if (!s.started && s.ready.length >= s.prebuffer && s.genStats && s.genStats.audioSec > 0) {
         // Time-budget zero-stutter check: only start when buffered audio covers the estimated
-        // synthesis time of the next chunk (with a safety margin), instead of blindly waiting 5-9 chunks.
-        const nextChunk = s.chunks[idx + 1];
-        if (nextChunk) {
+        // synthesis time of the next item (with a safety margin).
+        const nextItem = s.items[idx + 1];
+        if (nextItem) {
           const ratio = Math.min(2.5, Math.max(0.28, s.genStats.genMs / 1000 / s.genStats.audioSec));
           const bufSec = s.ready.reduce((sum, item) => sum + item.audio.length / SAMPLE_RATE, 0);
-          const nextAudioEstSec = Math.max(2.0, nextChunk.text.length / 13.5);
-          const margin = model.device === "webgpu" ? 1.35 : 1.3;
+          const nextAudioEstSec = Math.max(1.5, nextItem.text.length / 13.5);
+          const margin = model.device === "webgpu" ? 1.3 : 1.25;
           const neededSec = nextAudioEstSec * ratio * margin;
-          const maxPre = Math.min((settings.lookahead ?? 8) + 1, s.chunks.length - s.index);
+          const maxPre = Math.min((settings.lookahead ?? 8) + 1, s.items.length);
           if (bufSec < neededSec && s.prebuffer < maxPre) {
             s.prebuffer = Math.min(maxPre, s.prebuffer + 1);
           }
         }
       }
       if (s.started || s.ready.length >= s.prebuffer) flushReady();
-      else emitState(); // progress of the head start ("Preparing 2 / 5")
+      else emitState(); // progress of the head start
     }
   } finally {
     if (session === s) {
@@ -432,10 +474,11 @@ async function pump() {
   }
 }
 
-function scheduleChunk(idx, audio) {
+function scheduleItem(itemIdx, audio) {
   const s = session;
+  const item = s.items[itemIdx];
   const c = audioContext();
-  const gap = settings.sentenceGap ?? 0.12;
+  const gap = item.isLastOfChunk ? (settings.sentenceGap ?? 0.12) : 0.03;
   const len = Math.max(1, audio.length);
   const buffer = c.createBuffer(1, len, SAMPLE_RATE);
   if (audio.length) buffer.copyToChannel(audio, 0);
@@ -444,25 +487,26 @@ function scheduleChunk(idx, audio) {
   src.connect(gain);
   const startAt = Math.max(s.playhead, c.currentTime + 0.005);
   const duration = buffer.duration;
-  s.sources.set(idx, { src, startAt, duration });
+  s.sources.set(itemIdx, { src, startAt, duration, chunkIdx: item.chunkIdx, isLastOfChunk: item.isLastOfChunk });
   s.playhead = startAt + duration + gap;
   src.onended = () => {
-    if (session !== s || s.sources.get(idx)?.src !== src) return;
-    s.sources.delete(idx);
-    onChunkEnded(idx);
+    if (session !== s || s.sources.get(itemIdx)?.src !== src) return;
+    s.sources.delete(itemIdx);
+    onItemEnded(itemIdx);
   };
   src.start(startAt);
-  if (idx === s.index) {
+  if (itemIdx === s.itemPos) {
+    s.index = item.chunkIdx;
     s.status = c.state === "running" ? "playing" : "paused";
     emitState();
   }
 }
 
-function onChunkEnded(idx) {
+function onItemEnded(itemIdx) {
   const s = session;
   if (!s) return;
-  const next = idx + 1;
-  if (next >= s.chunks.length) {
+  const next = itemIdx + 1;
+  if (next >= s.items.length) {
     touch();
     s.status = "ended";
     const ended = s;
@@ -471,7 +515,8 @@ function onChunkEnded(idx) {
     emitState({ endedSession: { tabId: ended.tabId, status: "ended" } });
     return;
   }
-  s.index = next;
+  s.itemPos = next;
+  s.index = s.items[next].chunkIdx;
   s.status = s.sources.has(next) ? (ctx?.state === "running" ? "playing" : "paused") : "buffering";
   emitState();
   pump();
@@ -489,7 +534,7 @@ async function resume() {
   if (!session || !ctx) return;
   touch();
   await ctx.resume();
-  session.status = session.sources.has(session.index) ? "playing" : "buffering";
+  session.status = session.sources.has(session.itemPos) ? "playing" : "buffering";
   emitState();
   pump();
 }
@@ -513,15 +558,15 @@ function seekTo(index) {
   startFrom(Math.min(session.chunks.length - 1, Math.max(0, index)));
 }
 
-/** Voice/speed changed: keep the sentence currently playing, regenerate everything after it. */
+/** Voice/speed changed: keep the item currently playing, regenerate everything after it. */
 function applyVoiceChange() {
   if (!session) return;
   const s = session;
   epoch++;
   worker.postMessage({ type: "cancel", epoch: epoch - 1 });
-  const current = s.sources.get(s.index);
+  const current = s.sources.get(s.itemPos);
   for (const [idx, entry] of [...s.sources]) {
-    if (idx !== s.index) {
+    if (idx !== s.itemPos) {
       try {
         entry.src.onended = null;
         entry.src.stop();
@@ -530,13 +575,14 @@ function applyVoiceChange() {
     }
   }
   const c = audioContext();
-  s.playhead = current ? current.startAt + current.duration + (settings.sentenceGap ?? 0.12) : c.currentTime + 0.02;
+  const gap = current?.isLastOfChunk ? (settings.sentenceGap ?? 0.12) : 0.03;
+  s.playhead = current ? current.startAt + current.duration + gap : c.currentTime + 0.02;
   s.ready = [];
   s.started = true; // keep audio flowing; no new head start needed
-  s.generatedUpTo = s.index;
+  s.generatedUpTo = s.itemPos;
   if (!current) {
-    // nothing is playing right now → restart the current sentence with the new voice
-    s.generatedUpTo = s.index - 1;
+    // nothing is playing right now → restart the current item with the new voice
+    s.generatedUpTo = s.itemPos - 1;
   }
   pump();
 }
