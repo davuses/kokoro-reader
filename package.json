@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
+    "pack": "node scripts/pack.mjs",
     "watch": "node build.mjs --watch",
     "icons": "node scripts/make-icons.mjs",
     "test:engine": "node test/engine.test.mjs",

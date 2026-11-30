@@ -1,5 +1,6 @@
 node_modules/
 dist/
+release/
 test/out/
 test/.cache/
 test/.chrome-profile/
