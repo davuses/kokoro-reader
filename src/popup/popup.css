@@ -264,13 +264,18 @@ button:disabled {
 }
 select {
   font: inherit;
-  color: inherit;
+  color: var(--text);
   flex: 1;
   min-width: 0;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 6px 8px;
+}
+select option,
+select optgroup {
+  background: var(--panel);
+  color: var(--text);
 }
 input[type="range"] {
   width: 100%;

@@ -127,12 +127,17 @@ label small {
 select,
 input[type="text"] {
   font: inherit;
-  color: inherit;
+  color: var(--text);
   width: 100%;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 7px 10px;
+}
+select option,
+select optgroup {
+  background: var(--panel);
+  color: var(--text);
 }
 input[type="range"] {
   width: 100%;

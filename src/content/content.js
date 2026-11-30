@@ -790,19 +790,19 @@ function main() {
     };
 
     const CSS_TEXT = `
-      :host { all: initial; }
+      :host { all: initial; color-scheme: dark; }
       * { box-sizing: border-box; }
       .kr { position: fixed; right: 20px; bottom: 20px; width: 340px; max-width: calc(100vw - 24px); z-index: 2147483646;
-        font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #f4f4f5;
+        font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #f4f4f5;
         background: rgba(24, 24, 27, .96); border: 1px solid rgba(255,255,255,.08); border-radius: 14px;
         box-shadow: 0 12px 40px rgba(0,0,0,.35), 0 2px 8px rgba(0,0,0,.2); backdrop-filter: blur(10px);
-        padding: 10px 12px 12px; display: none; user-select: none; }
+        padding: 10px 12px 12px; display: none; user-select: none; color-scheme: dark; }
       .kr[data-visible="1"] { display: block; }
       .kr-top { display: flex; align-items: center; gap: 8px; cursor: grab; margin-bottom: 6px; }
       .kr-top:active { cursor: grabbing; }
       .kr-badge { font-weight: 700; font-size: 12px; color: #a5b4fc; }
       .kr-status { flex: 1; color: #a1a5b0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-      .kr-text { color: #f4f4f6; font-size: 13px; max-height: 3.9em; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; margin: 2px 0 8px; min-height: 1.4em; }
+      .kr-text { color: #f4f4f6; font-size: 13px; line-height: 1.45; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; margin: 2px 0 8px; min-height: 1.45em; }
       .kr-bar { height: 4px; background: rgba(255,255,255,.12); border-radius: 2px; overflow: hidden; margin-bottom: 10px; cursor: pointer; }
       .kr-fill { height: 100%; width: 0; background: linear-gradient(90deg,#6366f1,#a5b4fc); transition: width .2s; }
       .kr-controls { display: flex; align-items: center; gap: 6px; }
@@ -814,7 +814,17 @@ function main() {
       button.icon { background: transparent; width: 28px; height: 28px; }
       button.icon:hover { background: rgba(255,255,255,.12); }
       svg { width: 18px; height: 18px; fill: currentColor; }
-      select { appearance: none; border: 0; background: rgba(255,255,255,.08) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='%23a1a5b0'%3E%3Cpath d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") no-repeat right 8px center; color: #f4f4f5; border-radius: 10px; height: 34px; padding: 0 26px 0 10px; font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
+      .kr-speed-wrap { position: relative; }
+      .kr-speed-btn { width: auto; min-width: 62px; padding: 0 10px; gap: 4px; font-variant-numeric: tabular-nums; font-weight: 600; font-size: 12.5px; }
+      .kr-speed-btn svg { width: 14px; height: 14px; color: #a1a5b0; }
+      .kr-speed-menu { position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 82px; padding: 4px;
+        background: #1e2024; border: 1px solid rgba(255,255,255,.12); border-radius: 10px;
+        box-shadow: 0 10px 28px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 2px; z-index: 10; }
+      .kr-speed-menu[hidden] { display: none; }
+      .kr-speed-opt { width: 100%; height: 28px; padding: 0 10px; border-radius: 7px; background: transparent; color: #e4e4e7;
+        justify-content: space-between; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+      .kr-speed-opt:hover { background: rgba(255,255,255,.1); color: #fff; }
+      .kr-speed-opt[aria-selected="true"] { background: #4f46e5; color: #fff; font-weight: 600; }
       @media (prefers-reduced-motion: reduce) { .kr-fill, button { transition: none; } }
       .kr-spacer { flex: 1; }
       .kr-pills { display: flex; gap: 6px; margin-bottom: 8px; }
@@ -858,9 +868,15 @@ function main() {
           <button data-act="next" title="Next sentence (Alt+Shift+→)">${ICONS.next}</button>
           <button data-act="stop" title="Stop">${ICONS.stop}</button>
           <span class="kr-spacer"></span>
-          <select data-act="speed" title="Speed">
-            ${[0.7, 0.85, 1, 1.15, 1.3, 1.5, 1.75, 2].map((s) => `<option value="${s}">${s}×</option>`).join("")}
-          </select>
+          <div class="kr-speed-wrap">
+            <button class="kr-speed-btn" data-act="speed-toggle" aria-haspopup="listbox" aria-expanded="false" title="Playback speed">
+              <span class="kr-speed-label">1×</span>
+              <svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>
+            </button>
+            <div class="kr-speed-menu" role="listbox" hidden>
+              ${[0.7, 0.85, 1, 1.15, 1.3, 1.5, 1.75, 2].map((s) => `<button class="kr-speed-opt" role="option" data-speed="${s}" aria-selected="false">${s}×</button>`).join("")}
+            </div>
+          </div>
         </div>`;
       const toastEl = document.createElement("div");
       toastEl.className = "kr-toast";
@@ -873,17 +889,43 @@ function main() {
         fill: wrap.querySelector(".kr-fill"),
         bar: wrap.querySelector(".kr-bar"),
         toggle: wrap.querySelector('[data-act="toggle"]'),
-        speed: wrap.querySelector('[data-act="speed"]'),
+        speedBtn: wrap.querySelector('[data-act="speed-toggle"]'),
+        speedLabel: wrap.querySelector(".kr-speed-label"),
+        speedMenu: wrap.querySelector(".kr-speed-menu"),
         backBtn: wrap.querySelector('[data-act="back"]'),
         resumeBtn: wrap.querySelector('[data-act="resume-pos"]'),
         toast: toastEl,
       };
       setSpeedOption(settings.speed);
 
+      const closeSpeedMenu = () => {
+        if (!els?.speedMenu || els.speedMenu.hidden) return;
+        els.speedMenu.hidden = true;
+        els.speedBtn.setAttribute("aria-expanded", "false");
+      };
+
       wrap.addEventListener("click", (e) => {
+        const opt = e.target.closest("button.kr-speed-opt");
+        if (opt) {
+          const val = Number(opt.dataset.speed);
+          setSpeedOption(val);
+          closeSpeedMenu();
+          saveSettings({ speed: val });
+          return;
+        }
         const btn = e.target.closest("button[data-act]");
-        if (!btn) return;
+        if (!btn) {
+          closeSpeedMenu();
+          return;
+        }
         const act = btn.dataset.act;
+        if (act === "speed-toggle") {
+          const open = els.speedMenu.hidden;
+          els.speedMenu.hidden = !open;
+          els.speedBtn.setAttribute("aria-expanded", String(open));
+          return;
+        }
+        closeSpeedMenu();
         if (act === "pick") startPicker();
         else if (act === "close") {
           control("stop");
@@ -907,6 +949,12 @@ function main() {
           control(act);
         }
       });
+      document.addEventListener("pointerdown", (e) => {
+        if (host && e.target !== host && !e.composedPath().includes(host)) closeSpeedMenu();
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeSpeedMenu();
+      });
       els.bar.addEventListener("click", (e) => {
         const s = lastPlayerState?.session;
         if (!s) return;
@@ -914,7 +962,6 @@ function main() {
         const idx = Math.floor(((e.clientX - r.left) / r.width) * s.total);
         control("seekTo", { index: idx });
       });
-      els.speed.addEventListener("change", () => saveSettings({ speed: Number(els.speed.value) }));
 
       // Dragging.
       const top = wrap.querySelector(".kr-top");
@@ -937,17 +984,29 @@ function main() {
       top.addEventListener("pointerup", () => (drag = null));
     }
 
-    /** Select the matching speed option, adding a custom one if the value came from the popup slider. */
+    /** Update the active speed label & menu highlight (adding a custom entry if set via slider). */
     function setSpeedOption(speed) {
-      const v = String(Number(speed));
-      if (![...els.speed.options].some((o) => o.value === v)) {
-        const opt = document.createElement("option");
-        opt.value = v;
-        opt.textContent = `${v}×`;
-        const idx = [...els.speed.options].findIndex((o) => Number(o.value) > Number(v));
-        els.speed.insertBefore(opt, idx >= 0 ? els.speed.options[idx] : null);
+      const num = Number(speed);
+      const label = `${Number(num.toFixed(2))}×`;
+      if (els.speedLabel) els.speedLabel.textContent = label;
+      if (!els.speedMenu) return;
+      let matched = false;
+      for (const opt of els.speedMenu.querySelectorAll(".kr-speed-opt")) {
+        const isMatch = Math.abs(Number(opt.dataset.speed) - num) < 0.001;
+        opt.setAttribute("aria-selected", String(isMatch));
+        if (isMatch) matched = true;
       }
-      els.speed.value = v;
+      if (!matched) {
+        const opt = document.createElement("button");
+        opt.className = "kr-speed-opt";
+        opt.setAttribute("role", "option");
+        opt.dataset.speed = String(num);
+        opt.setAttribute("aria-selected", "true");
+        opt.textContent = label;
+        const existing = [...els.speedMenu.querySelectorAll(".kr-speed-opt")];
+        const before = existing.find((o) => Number(o.dataset.speed) > num);
+        els.speedMenu.insertBefore(opt, before || null);
+      }
     }
 
     return {
