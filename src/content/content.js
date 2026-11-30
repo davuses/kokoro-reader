@@ -34,11 +34,15 @@ function main() {
       try {
         CSS.highlights?.delete("kokoro-reader-current");
         CSS.highlights?.delete("kokoro-reader-block");
+        CSS.highlights?.delete("kokoro-reader-current-dark");
+        CSS.highlights?.delete("kokoro-reader-block-dark");
       } catch {}
     },
   };
   const HL_CURRENT = "kokoro-reader-current";
   const HL_BLOCK = "kokoro-reader-block";
+  const HL_CURRENT_DARK = "kokoro-reader-current-dark";
+  const HL_BLOCK_DARK = "kokoro-reader-block-dark";
 
   let settings = { ...DEFAULT_SETTINGS };
   chrome.storage.local.get("settings").then((s) => (settings = { ...DEFAULT_SETTINGS, ...(s.settings || {}) })).catch(() => {});
@@ -349,7 +353,10 @@ function main() {
     const chunks = [];
     const blockOfNode = new Map();
     blocks.forEach((b, bi) => {
-      for (const c of chunkText(b.text)) chunks.push({ blockIdx: bi, start: c.start, end: c.end, text: c.text });
+      const tag = b.el?.tagName || "";
+      const kind = /^H[1-6]$/.test(tag) ? "heading" : tag === "P" ? "paragraph" : "other";
+      const list = chunkText(b.text);
+      list.forEach((c, ci) => chunks.push({ blockIdx: bi, start: c.start, end: c.end, text: c.text, kind, isBlockEnd: ci === list.length - 1 }));
       let prev = null;
       for (const n of b.nodes) {
         if (n !== prev) {
@@ -362,8 +369,48 @@ function main() {
   }
 
   // =====================================================================
-  // Highlighting
+  // Highlighting & Respectful Auto-Scroll
   // =====================================================================
+  let userScrolledAway = false;
+  let lastAutoScrollAt = 0;
+
+  function markUserScrolled() {
+    if (!lastPlayerState?.session || Date.now() - lastAutoScrollAt < 650) return;
+    if (!userScrolledAway) {
+      userScrolledAway = true;
+      ui.setBackVisible(true);
+    }
+  }
+  window.addEventListener("wheel", markUserScrolled, { passive: true });
+  window.addEventListener("touchmove", markUserScrolled, { passive: true });
+
+  function isDarkSurface(el) {
+    const start = el?.nodeType === Node.ELEMENT_NODE ? el : el?.parentElement;
+    let n = start;
+    while (n) {
+      const bg = getComputedStyle(n).backgroundColor;
+      const m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+      if (m) {
+        const alpha = m[4] === undefined ? 1 : parseFloat(m[4]);
+        if (alpha > 0.15) {
+          const lum = 0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3]);
+          return lum < 128;
+        }
+      }
+      n = n.parentElement;
+    }
+    // Transparent background: infer surface polarity from the text color itself (light text ⇒ dark canvas).
+    if (start) {
+      const fg = getComputedStyle(start).color;
+      const m = fg && fg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (m) {
+        const fgLum = 0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3]);
+        return fgLum > 140;
+      }
+    }
+    return false;
+  }
+
   function rangeForChunk(c) {
     const b = doc.blocks[c.blockIdx];
     const r = new Range();
@@ -382,6 +429,8 @@ function main() {
     try {
       CSS.highlights?.delete(HL_CURRENT);
       CSS.highlights?.delete(HL_BLOCK);
+      CSS.highlights?.delete(HL_CURRENT_DARK);
+      CSS.highlights?.delete(HL_BLOCK_DARK);
     } catch {}
   }
 
@@ -395,24 +444,27 @@ function main() {
     return null;
   }
 
-  function scrollToRange(r) {
+  function scrollToRange(r, force = false) {
+    if (!force && userScrolledAway) return;
     const rect = r.getBoundingClientRect();
     if (!rect.width && !rect.height) return;
     const startEl = r.startContainer.nodeType === Node.ELEMENT_NODE ? r.startContainer : r.startContainer.parentElement;
     const scroller = startEl && scrollableAncestor(startEl);
     if (scroller) {
       const sr = scroller.getBoundingClientRect();
-      if (rect.top < sr.top + 40 || rect.bottom > sr.bottom - 40) {
+      if (force || rect.top < sr.top + 40 || rect.bottom > sr.bottom - 40) {
+        lastAutoScrollAt = Date.now();
         scroller.scrollBy({ top: rect.top - sr.top - scroller.clientHeight * 0.35, behavior: "smooth" });
       }
       return;
     }
-    if (rect.top < 70 || rect.bottom > window.innerHeight - 70) {
+    if (force || rect.top < 70 || rect.bottom > window.innerHeight - 70) {
+      lastAutoScrollAt = Date.now();
       window.scrollBy({ top: rect.top - window.innerHeight * 0.35, behavior: "smooth" });
     }
   }
 
-  function highlightChunk(idx) {
+  function highlightChunk(idx, forceScroll = false) {
     if (!doc || !doc.chunks[idx]) return clearHighlight();
     const c = doc.chunks[idx];
     let r;
@@ -423,19 +475,54 @@ function main() {
     }
     if (settings.highlight && typeof Highlight !== "undefined" && CSS.highlights) {
       try {
-        CSS.highlights.set(HL_CURRENT, new Highlight(r));
-        CSS.highlights.set(HL_BLOCK, new Highlight(rangeForBlock(doc.blocks[c.blockIdx])));
+        const dark = isDarkSurface(doc.blocks[c.blockIdx]?.el);
+        clearHighlight();
+        CSS.highlights.set(dark ? HL_CURRENT_DARK : HL_CURRENT, new Highlight(r));
+        CSS.highlights.set(dark ? HL_BLOCK_DARK : HL_BLOCK, new Highlight(rangeForBlock(doc.blocks[c.blockIdx])));
       } catch {}
     } else {
       clearHighlight();
     }
-    if (settings.autoScroll) scrollToRange(r);
+    if (settings.autoScroll || forceScroll) scrollToRange(r, forceScroll);
   }
 
   // =====================================================================
-  // Session start helpers
+  // Per-URL resume storage & session start helpers
   // =====================================================================
-  async function startSession(blocks, startIndex = 0) {
+  const RESUME_KEY = "resumePositions";
+  const pageKey = () => `${location.origin}${location.pathname}`;
+
+  async function getSavedPosition() {
+    try {
+      const data = await chrome.storage.local.get(RESUME_KEY);
+      return data[RESUME_KEY]?.[pageKey()] || null;
+    } catch {
+      return null;
+    }
+  }
+  async function savePosition(index, total) {
+    try {
+      const data = await chrome.storage.local.get(RESUME_KEY);
+      const map = data[RESUME_KEY] || {};
+      const key = pageKey();
+      if (index == null || index < 2 || index >= total - 1) {
+        if (key in map) {
+          delete map[key];
+          await chrome.storage.local.set({ [RESUME_KEY]: map });
+        }
+        return;
+      }
+      map[key] = { index, total, ts: Date.now() };
+      const keys = Object.keys(map);
+      if (keys.length > 30) {
+        keys.sort((a, b) => (map[a].ts || 0) - (map[b].ts || 0));
+        for (const k of keys.slice(0, keys.length - 30)) delete map[k];
+      }
+      await chrome.storage.local.set({ [RESUME_KEY]: map });
+    } catch {}
+  }
+
+  async function startSession(blocks, startIndex = 0, { offerResume = false } = {}) {
     stopPicker();
     const d = buildDoc(blocks);
     if (!d.chunks.length) {
@@ -443,13 +530,23 @@ function main() {
       return { ok: false, error: "No readable text found" };
     }
     doc = d;
+    userScrolledAway = false;
     ui.show();
+    ui.setBackVisible(false);
+    ui.setResumePrompt(null);
     ui.setStatus("Starting…");
+    if (offerResume && startIndex === 0) {
+      getSavedPosition().then((saved) => {
+        if (saved && saved.index >= 2 && saved.index < d.chunks.length - 1) {
+          ui.setResumePrompt({ index: saved.index, total: d.chunks.length });
+        }
+      });
+    }
     try {
       const res = await chrome.runtime.sendMessage({
         target: "background",
         type: "cs:play",
-        chunks: d.chunks.map((c) => ({ text: c.text })),
+        chunks: d.chunks.map((c) => ({ text: c.text, kind: c.kind, isBlockEnd: c.isBlockEnd })),
         startIndex,
         title: document.title,
       });
@@ -468,7 +565,7 @@ function main() {
     }
     const lang = (document.documentElement.lang || "").toLowerCase();
     if (lang && !lang.startsWith("en")) toast("Heads-up: this page isn't in English — Kokoro's voices are English-only, so pronunciation may be off.", 4500);
-    return startSession(extractPage(mode), 0);
+    return startSession(extractPage(mode), 0, { offerResume: true });
   }
 
   function readSelection() {
@@ -720,6 +817,12 @@ function main() {
       select { appearance: none; border: 0; background: rgba(255,255,255,.08) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='%23a1a5b0'%3E%3Cpath d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") no-repeat right 8px center; color: #f4f4f5; border-radius: 10px; height: 34px; padding: 0 26px 0 10px; font: inherit; font-variant-numeric: tabular-nums; cursor: pointer; }
       @media (prefers-reduced-motion: reduce) { .kr-fill, button { transition: none; } }
       .kr-spacer { flex: 1; }
+      .kr-pills { display: flex; gap: 6px; margin-bottom: 8px; }
+      .kr-pills:empty { display: none; }
+      .kr-pill { width: auto; height: auto; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+        background: rgba(99, 102, 241, 0.22); color: #c7d2fe; border: 1px solid rgba(129, 140, 248, 0.35); }
+      .kr-pill:hover { background: rgba(99, 102, 241, 0.36); color: #fff; }
+      .kr-pill[hidden] { display: none; }
       .kr-toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 2147483647; background: rgba(24,24,27,.96); color: #f4f4f5;
         padding: 10px 16px; border-radius: 10px; font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; box-shadow: 0 8px 30px rgba(0,0,0,.35);
         border: 1px solid rgba(255,255,255,.1); display: none; max-width: 80vw; }
@@ -744,6 +847,10 @@ function main() {
           <button class="icon" data-act="close" title="Stop and close">${ICONS.close}</button>
         </div>
         <div class="kr-text"></div>
+        <div class="kr-pills">
+          <button class="kr-pill" data-act="back" hidden>↑ Back to reading</button>
+          <button class="kr-pill" data-act="resume-pos" hidden></button>
+        </div>
         <div class="kr-bar" title="Click to jump"><div class="kr-fill"></div></div>
         <div class="kr-controls">
           <button data-act="prev" title="Previous sentence (Alt+Shift+←)">${ICONS.prev}</button>
@@ -767,6 +874,8 @@ function main() {
         bar: wrap.querySelector(".kr-bar"),
         toggle: wrap.querySelector('[data-act="toggle"]'),
         speed: wrap.querySelector('[data-act="speed"]'),
+        backBtn: wrap.querySelector('[data-act="back"]'),
+        resumeBtn: wrap.querySelector('[data-act="resume-pos"]'),
         toast: toastEl,
       };
       setSpeedOption(settings.speed);
@@ -779,7 +888,24 @@ function main() {
         else if (act === "close") {
           control("stop");
           ui.hide();
-        } else control(act);
+        } else if (act === "back") {
+          userScrolledAway = false;
+          ui.setBackVisible(false);
+          if (lastPlayerState?.session && doc) highlightChunk(lastPlayerState.session.index, true);
+        } else if (act === "resume-pos") {
+          const targetIdx = Number(btn.dataset.index);
+          ui.setResumePrompt(null);
+          if (Number.isFinite(targetIdx)) {
+            userScrolledAway = false;
+            control("seekTo", { index: targetIdx });
+          }
+        } else {
+          if (act === "next" || act === "prev") {
+            userScrolledAway = false;
+            ui.setBackVisible(false);
+          }
+          control(act);
+        }
       });
       els.bar.addEventListener("click", (e) => {
         const s = lastPlayerState?.session;
@@ -841,6 +967,19 @@ function main() {
       setStatus(t) {
         if (els) els.status.textContent = t;
       },
+      setBackVisible(show) {
+        if (els?.backBtn) els.backBtn.hidden = !show;
+      },
+      setResumePrompt(info) {
+        if (!els?.resumeBtn) return;
+        if (!info) {
+          els.resumeBtn.hidden = true;
+          return;
+        }
+        els.resumeBtn.dataset.index = String(info.index);
+        els.resumeBtn.textContent = `Resume at ${info.index + 1} / ${info.total}`;
+        els.resumeBtn.hidden = false;
+      },
       render(state) {
         if (!settings.miniPlayer) return;
         const s = state.session;
@@ -895,6 +1034,29 @@ function main() {
     }
   });
 
+  // Alt+Click any sentence on the page to start reading immediately from that point.
+  document.addEventListener(
+    "click",
+    (e) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0 || picker) return;
+      const t = e.target;
+      if (!t || t.tagName === HOST_TAG.toUpperCase() || t.closest?.(HOST_TAG)) return;
+      if (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      let blocks = extractPage(settings.extraction);
+      let d = buildDoc(blocks);
+      let idx = locateChunk(d, e.clientX, e.clientY, t);
+      if (idx < 0 && settings.extraction === "smart") {
+        blocks = extractPage("all");
+        d = buildDoc(blocks);
+        idx = locateChunk(d, e.clientX, e.clientY, t);
+      }
+      if (idx >= 0) startSession(blocks, idx);
+    },
+    true,
+  );
+
   // =====================================================================
   // Player state updates
   // =====================================================================
@@ -903,12 +1065,20 @@ function main() {
     if (state.error) toast(state.error, 6000);
     if (!state.session) {
       clearHighlight();
+      userScrolledAway = false;
+      ui.setBackVisible(false);
+      ui.setResumePrompt(null);
       if (state.endedSession?.status === "ended") {
+        savePosition(null, 0);
         ui.setStatus("Finished");
         ui.hideSoon(1800);
       } else ui.hide();
       lastPlayerState = null;
       return;
+    }
+    if (state.session.index >= 2) {
+      ui.setResumePrompt(null);
+      savePosition(state.session.index, state.session.total);
     }
     ui.render(state);
     if (doc) highlightChunk(state.session.index);

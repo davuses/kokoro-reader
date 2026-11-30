@@ -34,8 +34,6 @@ async function copyStatic() {
     "ort-wasm-simd-threaded.jsep.wasm",
     "ort-wasm-simd-threaded.asyncify.mjs",
     "ort-wasm-simd-threaded.asyncify.wasm",
-    "ort-wasm-simd-threaded.jspi.mjs",
-    "ort-wasm-simd-threaded.jspi.wasm",
     "ort-wasm-simd-threaded.mjs",
     "ort-wasm-simd-threaded.wasm",
   ]) {

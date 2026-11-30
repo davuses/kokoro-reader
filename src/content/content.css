@@ -1,10 +1,17 @@
 /* Kokoro Reader — in-page styles */
 ::highlight(kokoro-reader-current) {
-  background-color: rgba(250, 204, 21, 0.6);
+  background-color: rgba(250, 204, 21, 0.58);
   color: #111;
 }
 ::highlight(kokoro-reader-block) {
-  background-color: rgba(139, 92, 246, 0.1);
+  background-color: rgba(79, 70, 229, 0.08);
+}
+::highlight(kokoro-reader-current-dark) {
+  background-color: rgba(129, 140, 248, 0.38);
+  color: #ffffff;
+}
+::highlight(kokoro-reader-block-dark) {
+  background-color: rgba(129, 140, 248, 0.14);
 }
 
 .kokoro-reader-pick-overlay {

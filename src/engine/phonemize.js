@@ -53,6 +53,19 @@ function point_num(match) {
   return `${a} point ${b.split("").join(" ")}`;
 }
 
+const MONTH_ABBR = {
+  Jan: "January",
+  Feb: "February",
+  Mar: "March",
+  Apr: "April",
+  Aug: "August",
+  Sep: "September",
+  Sept: "September",
+  Oct: "October",
+  Nov: "November",
+  Dec: "December",
+};
+
 export function normalize_text(text) {
   return text
     .replace(/[‘’]/g, "'")
@@ -75,6 +88,7 @@ export function normalize_text(text) {
     .replace(/\b(?:Mr\.|MR\.(?= [A-Z]))/g, "Mister")
     .replace(/\b(?:Ms\.|MS\.(?= [A-Z]))/g, "Miss")
     .replace(/\b(?:Mrs\.|MRS\.(?= [A-Z]))/g, "Mrs")
+    .replace(/\b(Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec)\.(?=\s+\d{1,2}\b)/g, (_, m) => MONTH_ABBR[m] || m)
     .replace(/\betc\.(?! [A-Z])/gi, "etc")
     .replace(/\b(y)eah?\b/gi, "$1e'a")
     .replace(/\d*\.\d+|\b\d{4}s?\b|(?<!:)\b(?:[1-9]|1[0-2]):[0-5]\d\b(?!:)/g, split_num)

@@ -1,6 +1,7 @@
 // Offscreen document: hosts the inference worker, owns the AudioContext and the playback queue.
 // It only has access to chrome.runtime, so everything else is routed through the service worker.
 import { DEFAULT_SETTINGS, resolveModelConfig } from "../shared/settings.js";
+import { VOICES } from "../shared/voices.js";
 import { encodeWav, SAMPLE_RATE } from "../engine/audio.js";
 import { toSpeechText } from "../shared/chunker.js";
 
@@ -288,12 +289,56 @@ function splitOpeningClauses(text) {
 function buildItems(chunks, startIndex) {
   const items = [];
   for (let ci = startIndex; ci < chunks.length; ci++) {
-    const clauses = ci <= startIndex + 1 ? splitOpeningClauses(chunks[ci].text) : [chunks[ci].text];
+    const chunk = chunks[ci];
+    const clauses = ci <= startIndex + 1 ? splitOpeningClauses(chunk.text) : [chunk.text];
     for (let si = 0; si < clauses.length; si++) {
-      items.push({ chunkIdx: ci, subIdx: si, text: clauses[si], isLastOfChunk: si === clauses.length - 1 });
+      items.push({
+        chunkIdx: ci,
+        subIdx: si,
+        text: clauses[si],
+        isLastOfChunk: si === clauses.length - 1,
+        kind: chunk.kind || "other",
+        isBlockEnd: !!chunk.isBlockEnd,
+      });
     }
   }
   return items;
+}
+
+function itemGapSec(item) {
+  if (!item?.isLastOfChunk) return 0.03;
+  const base = settings.sentenceGap ?? 0.16;
+  if (item.kind === "heading") return Math.max(base, 0.36);
+  if (item.isBlockEnd) return Math.max(base, 0.24);
+  return base;
+}
+
+function updateMediaSession() {
+  if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+  try {
+    if (!session || session.status === "stopped" || session.status === "ended") {
+      navigator.mediaSession.playbackState = "none";
+      navigator.mediaSession.metadata = null;
+      return;
+    }
+    navigator.mediaSession.playbackState = session.status === "paused" ? "paused" : "playing";
+    const voiceName = VOICES[settings.voice]?.name || "Kokoro";
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: session.title || "Kokoro Reader",
+      artist: `${voiceName} · ${session.index + 1} / ${session.chunks.length}`,
+      album: "Kokoro Reader",
+    });
+  } catch {}
+}
+
+if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+  try {
+    navigator.mediaSession.setActionHandler("play", () => resume());
+    navigator.mediaSession.setActionHandler("pause", () => pause());
+    navigator.mediaSession.setActionHandler("previoustrack", () => seek(-1));
+    navigator.mediaSession.setActionHandler("nexttrack", () => seek(+1));
+    navigator.mediaSession.setActionHandler("stop", () => stopSession("stopped"));
+  } catch {}
 }
 
 function newSession({ tabId, chunks, startIndex, title }) {
@@ -489,7 +534,7 @@ function scheduleItem(itemIdx, audio) {
   const s = session;
   const item = s.items[itemIdx];
   const c = audioContext();
-  const gap = item.isLastOfChunk ? (settings.sentenceGap ?? 0.12) : 0.03;
+  const gap = itemGapSec(item);
   const len = Math.max(1, audio.length);
   const buffer = c.createBuffer(1, len, SAMPLE_RATE);
   if (audio.length) buffer.copyToChannel(audio, 0);
@@ -498,7 +543,7 @@ function scheduleItem(itemIdx, audio) {
   src.connect(gain);
   const startAt = Math.max(s.playhead, c.currentTime + 0.005);
   const duration = buffer.duration;
-  s.sources.set(itemIdx, { src, startAt, duration, chunkIdx: item.chunkIdx, isLastOfChunk: item.isLastOfChunk });
+  s.sources.set(itemIdx, { src, startAt, duration, chunkIdx: item.chunkIdx, isLastOfChunk: item.isLastOfChunk, item });
   s.playhead = startAt + duration + gap;
   src.onended = () => {
     if (session !== s || s.sources.get(itemIdx)?.src !== src) return;
@@ -586,7 +631,7 @@ function applyVoiceChange() {
     }
   }
   const c = audioContext();
-  const gap = current?.isLastOfChunk ? (settings.sentenceGap ?? 0.12) : 0.03;
+  const gap = current ? itemGapSec(current.item) : (settings.sentenceGap ?? 0.16);
   s.playhead = current ? current.startAt + current.duration + gap : c.currentTime + 0.02;
   s.ready = [];
   s.started = true; // keep audio flowing; no new head start needed
@@ -734,6 +779,7 @@ function publicState(extra) {
   };
 }
 function emitState(extra) {
+  updateMediaSession();
   chrome.runtime.sendMessage({ target: "background", type: "state", state: publicState(extra) }).catch(() => {});
 }
 let emitTimer = null;
