@@ -2,6 +2,7 @@
 <html>
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Kokoro Reader — Settings</title>
     <link rel="stylesheet" href="options.css" />
   </head>
@@ -58,7 +59,7 @@
           <label>
             <span>“Read this page” reads</span>
             <select id="extraction">
-              <option value="smart">Main content only (skips menus, sidebars, footers)</option>
+              <option value="smart">Main content only (skips nav &amp; sidebars)</option>
               <option value="all">Everything visible on the page</option>
             </select>
           </label>
@@ -76,10 +77,10 @@
           <label>
             <span>Sentences kept synthesized ahead</span>
             <select id="lookahead">
-              <option value="3">3</option>
+              <option value="3">3 (recommended)</option>
               <option value="5">5</option>
-              <option value="8">8 (recommended)</option>
-              <option value="12">12 (smoothest)</option>
+              <option value="8">8</option>
+              <option value="12">12 (largest buffer)</option>
             </select>
           </label>
         </div>
@@ -160,7 +161,7 @@
         <h2>About</h2>
         <p class="small muted">
           Powered by <a href="https://huggingface.co/hexgrad/Kokoro-82M" target="_blank">Kokoro-82M</a> (Apache-2.0) via
-          <a href="https://github.com/huggingface/transformers.js" target="_blank">Transformers.js</a> and ONNX Runtime Web, with phonemization by the
+          <a href="https://onnxruntime.ai/" target="_blank">ONNX Runtime Web</a>, with phonemization by the
           pure-JS eSpeak-NG port <a href="https://github.com/xenova/phonemizer.js" target="_blank">phonemizer</a>. Model weights are downloaded once from
           Hugging Face (<code>onnx-community/Kokoro-82M-v1.0-ONNX</code>) and cached locally. Nothing you read ever leaves your computer.
         </p>

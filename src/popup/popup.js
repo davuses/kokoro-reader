@@ -106,6 +106,7 @@ function render() {
   const s = state.session;
   const np = $("#now-playing");
   np.hidden = !s;
+  $("#btn-read").classList.toggle("primary", !s);
   if (s) {
     $("#np-title").textContent = s.title || "";
     $("#np-text").textContent = s.text || "";

@@ -14,9 +14,9 @@ export const DEFAULT_SETTINGS = {
   miniPlayer: true, // floating in-page player
   extraction: "smart", // smart (main article) | all (everything visible)
   readCode: false, // include <pre>/<code> blocks
-  lookahead: 8, // sentences to keep synthesized ahead of playback
+  lookahead: 3, // sentences to keep synthesized ahead of playback
   headStart: 1, // sentences synthesized before playback starts (grows automatically when synthesis is slower than real-time)
-  sentenceGap: 0.12, // seconds of silence between sentences
+  sentenceGap: 0.16, // seconds of silence between sentences
 };
 
 const KEY = "settings";
