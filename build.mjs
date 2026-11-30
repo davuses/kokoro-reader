@@ -80,10 +80,10 @@ const builds = [
   { entryPoints: [path.join(root, "src/offscreen/offscreen.js")], outfile: path.join(dist, "offscreen/offscreen.js"), format: "esm" },
   {
     entryPoints: [path.join(root, "src/offscreen/worker.js")],
-    outfile: path.join(dist, "offscreen/worker.js"),
+    outdir: path.join(dist, "offscreen"),
     format: "esm",
+    splitting: true,
     minify: true,
-    // transformers.js references these node built-ins behind runtime guards; mark them empty.
     external: [],
     define: { "process.env.NODE_ENV": '"production"' },
   },
@@ -102,8 +102,9 @@ async function run() {
     await Promise.all(builds.map((b) => esbuild.build({ ...common, ...b })));
     const sizes = [];
     for (const b of builds) {
-      const s = await stat(b.outfile);
-      sizes.push(`${path.relative(dist, b.outfile)}: ${(s.size / 1024).toFixed(0)} KB`);
+      const targetFile = b.outfile || path.join(b.outdir, path.basename(b.entryPoints[0]));
+      const s = await stat(targetFile);
+      sizes.push(`${path.relative(dist, targetFile)}: ${(s.size / 1024).toFixed(0)} KB`);
     }
     console.log(sizes.join("\n"));
     console.log(`\nBuilt → ${dist}`);

@@ -4,10 +4,20 @@
 //  - Optional voice blending (weighted mix of two style vectors)
 //  - Reuses browser Cache Storage ("transformers-cache") for model weights
 //  - Trailing/leading silence trimming for gapless sentence playback
-import * as ort from "onnxruntime-web/webgpu";
 import { phonemize } from "./phonemize.js";
 import { SAMPLE_RATE, trimSilence } from "./audio.js";
 export { SAMPLE_RATE, trimSilence, encodeWav } from "./audio.js";
+
+let _ortWasm = null;
+let _ortWebgpu = null;
+async function loadOrt(device) {
+  if (device === "webgpu") {
+    if (!_ortWebgpu) _ortWebgpu = await import("onnxruntime-web/webgpu");
+    return _ortWebgpu;
+  }
+  if (!_ortWasm) _ortWasm = await import("onnxruntime-web/wasm");
+  return _ortWasm;
+}
 
 export const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
 const STYLE_DIM = 256;
@@ -124,6 +134,7 @@ export class KokoroEngine {
     this.loadVoice = loadVoice;
     this.wasmPaths = wasmPaths;
     this.session = null;
+    this.ort = null;
     this.device = null;
     this.dtype = null;
     this.voiceCache = new Map();
@@ -143,6 +154,8 @@ export class KokoroEngine {
    * @param {{device:"webgpu"|"wasm"|"cpu", dtype:string, progress?:(p:any)=>void, numThreads?:number, graphOptimizationLevel?:string}} opts
    */
   async load({ device, dtype, progress, numThreads, graphOptimizationLevel = "all" }) {
+    const ort = await loadOrt(device);
+    this.ort = ort;
     if (this.wasmPaths) ort.env.wasm.wasmPaths = this.wasmPaths;
     const hw = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 1;
     const isolated = typeof self !== "undefined" && self.crossOriginIsolated;
@@ -209,6 +222,7 @@ export class KokoroEngine {
       style = mixed;
     }
 
+    const ort = this.ort;
     const feeds = {
       input_ids: new ort.Tensor("int64", tokenIds, [1, tokenIds.length]),
       style: new ort.Tensor("float32", style, [1, STYLE_DIM]),
