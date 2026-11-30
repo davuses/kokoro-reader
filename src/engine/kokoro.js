@@ -1,8 +1,10 @@
-// Thin Kokoro-82M wrapper on top of transformers.js. Based on kokoro-js (Apache-2.0) but with:
-//  - voice style vectors loaded from the extension bundle (offline, instant)
-//  - optional voice blending (weighted mix of two style vectors)
-//  - trailing/leading silence trimming for gapless sentence playback
-import { StyleTextToSpeech2Model, AutoTokenizer, Tensor, env } from "@huggingface/transformers";
+// Direct ONNX Runtime Web Kokoro-82M engine (no transformers.js wrapper overhead).
+//  - Static 115-char Kokoro IPA tokenizer (bit-identical to AutoTokenizer)
+//  - Voice style vectors loaded from the extension bundle (offline, instant)
+//  - Optional voice blending (weighted mix of two style vectors)
+//  - Reuses browser Cache Storage ("transformers-cache") for model weights
+//  - Trailing/leading silence trimming for gapless sentence playback
+import * as ort from "onnxruntime-web/webgpu";
 import { phonemize } from "./phonemize.js";
 import { SAMPLE_RATE, trimSilence } from "./audio.js";
 export { SAMPLE_RATE, trimSilence, encodeWav } from "./audio.js";
@@ -10,6 +12,107 @@ export { SAMPLE_RATE, trimSilence, encodeWav } from "./audio.js";
 export const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
 const STYLE_DIM = 256;
 const MAX_TOKENS = 509;
+const CACHE_NAME = "transformers-cache";
+
+const DTYPE_FILES = {
+  fp32: "model.onnx",
+  fp16: "model_fp16.onnx",
+  q8: "model_quantized.onnx",
+  q8f16: "model_q8f16.onnx",
+  q4: "model_q4.onnx",
+  q4f16: "model_q4f16.onnx",
+  uint8: "model_uint8.onnx",
+  uint8f16: "model_uint8f16.onnx",
+};
+
+// Exact vocabulary from onnx-community/Kokoro-82M-v1.0-ONNX/tokenizer.json
+const VOCAB = Object.freeze({
+  $: 0, ";": 1, ":": 2, ",": 3, ".": 4, "!": 5, "?": 6, "—": 9, "…": 10, '"': 11,
+  "(": 12, ")": 13, "“": 14, "”": 15, " ": 16, "\u0303": 17, "ʣ": 18, "ʥ": 19, "ʦ": 20, "ʨ": 21,
+  "ᵝ": 22, "ꭧ": 23, A: 24, I: 25, O: 31, Q: 33, S: 35, T: 36, W: 39, Y: 41,
+  "ᵊ": 42, a: 43, b: 44, c: 45, d: 46, e: 47, f: 48, h: 50, i: 51, j: 52,
+  k: 53, l: 54, m: 55, n: 56, o: 57, p: 58, q: 59, r: 60, s: 61, t: 62,
+  u: 63, v: 64, w: 65, x: 66, y: 67, z: 68, "ɑ": 69, "ɐ": 70, "ɒ": 71, "æ": 72,
+  "β": 75, "ɔ": 76, "ɕ": 77, "ç": 78, "ɖ": 80, "ð": 81, "ʤ": 82, "ə": 83, "ɚ": 85, "ɛ": 86,
+  "ɜ": 87, "ɟ": 90, "ɡ": 92, "ɥ": 99, "ɨ": 101, "ɪ": 102, "ʝ": 103, "ɯ": 110, "ɰ": 111, "ŋ": 112,
+  "ɳ": 113, "ɲ": 114, "ɴ": 115, "ø": 116, "ɸ": 118, "θ": 119, "œ": 120, "ɹ": 123, "ɾ": 125, "ɻ": 126,
+  "ʁ": 128, "ɽ": 129, "ʂ": 130, "ʃ": 131, "ʈ": 132, "ʧ": 133, "ʊ": 135, "ʋ": 136, "ʌ": 138, "ɣ": 139,
+  "ɤ": 140, "χ": 142, "ʎ": 143, "ʒ": 147, "ʔ": 148, "ˈ": 156, "ˌ": 157, "ː": 158, "ʰ": 162, "ʲ": 164,
+  "↓": 169, "→": 171, "↗": 172, "↘": 173, "ᵻ": 177,
+});
+
+function tokenizePhonemes(phonemes) {
+  const ids = [0];
+  for (let i = 0; i < phonemes.length && ids.length <= MAX_TOKENS; i++) {
+    const id = VOCAB[phonemes[i]];
+    if (id !== undefined) ids.push(id);
+  }
+  ids.push(0);
+  const arr = new BigInt64Array(ids.length);
+  for (let i = 0; i < ids.length; i++) arr[i] = BigInt(ids[i]);
+  return arr;
+}
+
+async function fetchModelBytes(dtype, progress) {
+  const filename = DTYPE_FILES[dtype] || DTYPE_FILES.q8;
+  const relFile = `onnx/${filename}`;
+  const url = `https://huggingface.co/${MODEL_ID}/resolve/main/${relFile}`;
+
+  const cache = typeof caches !== "undefined" ? await caches.open(CACHE_NAME) : null;
+  if (cache) {
+    const hit = await cache.match(url);
+    if (hit) {
+      progress?.({ status: "initiate", file: relFile });
+      const buf = await hit.arrayBuffer();
+      progress?.({ status: "progress", file: relFile, loaded: buf.byteLength, total: buf.byteLength });
+      progress?.({ status: "done", file: relFile });
+      return new Uint8Array(buf);
+    }
+  }
+
+  progress?.({ status: "initiate", file: relFile });
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Failed to fetch ${relFile} (${res.status})`);
+  const total = Number(res.headers.get("content-length")) || 0;
+
+  let bytes;
+  if (res.body && progress) {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      loaded += value.byteLength;
+      progress({ status: "progress", file: relFile, loaded, total });
+    }
+    bytes = new Uint8Array(loaded);
+    let off = 0;
+    for (const c of chunks) {
+      bytes.set(c, off);
+      off += c.byteLength;
+    }
+  } else {
+    bytes = new Uint8Array(await res.arrayBuffer());
+  }
+
+  if (cache) {
+    try {
+      await cache.put(
+        url,
+        new Response(bytes, {
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": String(bytes.byteLength),
+          },
+        }),
+      );
+    } catch {}
+  }
+  progress?.({ status: "done", file: relFile });
+  return bytes;
+}
 
 export class KokoroEngine {
   /**
@@ -20,8 +123,7 @@ export class KokoroEngine {
   constructor({ loadVoice, wasmPaths }) {
     this.loadVoice = loadVoice;
     this.wasmPaths = wasmPaths;
-    this.model = null;
-    this.tokenizer = null;
+    this.session = null;
     this.device = null;
     this.dtype = null;
     this.voiceCache = new Map();
@@ -30,7 +132,7 @@ export class KokoroEngine {
   static async webgpuAvailable() {
     try {
       if (typeof navigator === "undefined" || !navigator.gpu) return false;
-      const adapter = await navigator.gpu.requestAdapter();
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
       return !!adapter;
     } catch {
       return false;
@@ -38,41 +140,41 @@ export class KokoroEngine {
   }
 
   /**
-   * @param {{device:"webgpu"|"wasm"|"cpu", dtype:string, progress?:(p:any)=>void}} opts
+   * @param {{device:"webgpu"|"wasm"|"cpu", dtype:string, progress?:(p:any)=>void, numThreads?:number, graphOptimizationLevel?:string}} opts
    */
-  async load({ device, dtype, progress }) {
-    env.allowLocalModels = false;
-    env.allowRemoteModels = true;
-    env.useBrowserCache = typeof caches !== "undefined";
-    const wasmEnv = env.backends?.onnx?.wasm;
-    if (wasmEnv && this.wasmPaths) wasmEnv.wasmPaths = this.wasmPaths;
+  async load({ device, dtype, progress, numThreads, graphOptimizationLevel = "all" }) {
+    if (this.wasmPaths) ort.env.wasm.wasmPaths = this.wasmPaths;
     const hw = (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 1;
-    if (wasmEnv) {
-      wasmEnv.numThreads = typeof self !== "undefined" && self.crossOriginIsolated ? Math.max(1, Math.min(8, hw - 1)) : 1;
-      wasmEnv.proxy = false;
-    }
+    const isolated = typeof self !== "undefined" && self.crossOriginIsolated;
+    ort.env.wasm.numThreads = isolated ? (numThreads || Math.max(1, Math.min(8, hw - 1))) : 1;
+    ort.env.wasm.proxy = false;
+    if (ort.env.webgpu) ort.env.webgpu.powerPreference = "high-performance";
 
-    const progress_callback = progress || null;
-    const [model, tokenizer] = await Promise.all([
-      StyleTextToSpeech2Model.from_pretrained(MODEL_ID, { dtype, device, progress_callback }),
-      AutoTokenizer.from_pretrained(MODEL_ID, { progress_callback }),
-    ]);
-    this.model = model;
-    this.tokenizer = tokenizer;
+    const bytes = await fetchModelBytes(dtype, progress);
+    const executionProviders =
+      device === "webgpu"
+        ? [{ name: "webgpu", powerPreference: "high-performance" }]
+        : ["wasm"];
+
+    this.session = await ort.InferenceSession.create(bytes, {
+      executionProviders,
+      graphOptimizationLevel,
+      enableCpuMemArena: true,
+      enableMemPattern: true,
+    });
     this.device = device;
     this.dtype = dtype;
   }
 
   get ready() {
-    return !!this.model;
+    return !!this.session;
   }
 
   async dispose() {
     try {
-      await this.model?.dispose?.();
+      await this.session?.release?.();
     } catch {}
-    this.model = null;
-    this.tokenizer = null;
+    this.session = null;
   }
 
   async getVoice(id) {
@@ -89,13 +191,13 @@ export class KokoroEngine {
    * @returns {Promise<{audio: Float32Array, sampleRate: number, phonemes: string}>}
    */
   async generate(text, { voice = "af_heart", speed = 1, blendVoice = null, blendRatio = 0.5 } = {}) {
-    if (!this.model) throw new Error("Model not loaded");
+    if (!this.session) throw new Error("Model not loaded");
     const lang = voice.startsWith("b") ? "b" : "a";
     const phonemes = await phonemize(text, lang);
     if (!phonemes) return { audio: new Float32Array(0), sampleRate: SAMPLE_RATE, phonemes };
 
-    const { input_ids } = this.tokenizer(phonemes, { truncation: true });
-    const numTokens = Math.min(Math.max(input_ids.dims.at(-1) - 2, 0), MAX_TOKENS);
+    const tokenIds = tokenizePhonemes(phonemes);
+    const numTokens = Math.min(Math.max(tokenIds.length - 2, 0), MAX_TOKENS);
     const offset = numTokens * STYLE_DIM;
 
     let style = (await this.getVoice(voice)).slice(offset, offset + STYLE_DIM);
@@ -107,13 +209,16 @@ export class KokoroEngine {
       style = mixed;
     }
 
-    const inputs = {
-      input_ids,
-      style: new Tensor("float32", style, [1, STYLE_DIM]),
-      speed: new Tensor("float32", [speed], [1]),
+    const feeds = {
+      input_ids: new ort.Tensor("int64", tokenIds, [1, tokenIds.length]),
+      style: new ort.Tensor("float32", style, [1, STYLE_DIM]),
+      speed: new ort.Tensor("float32", new Float32Array([speed]), [1]),
     };
-    const { waveform } = await this.model(inputs);
-    const audio = trimSilence(waveform.data instanceof Float32Array ? waveform.data : Float32Array.from(waveform.data));
+    const out = await this.session.run(feeds);
+    const waveform = out.waveform || out[Object.keys(out)[0]];
+    const raw = waveform.data instanceof Float32Array ? waveform.data : Float32Array.from(waveform.data);
+    const audio = trimSilence(raw);
+    waveform.dispose?.();
     return { audio, sampleRate: SAMPLE_RATE, phonemes };
   }
 }

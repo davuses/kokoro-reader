@@ -29,8 +29,17 @@ async function copyStatic() {
   // ONNX Runtime WASM backend (served from the extension itself, no CDN).
   const ortDir = path.join(root, "node_modules/onnxruntime-web/dist");
   await mkdir(path.join(dist, "ort"), { recursive: true });
-  for (const f of ["ort-wasm-simd-threaded.jsep.mjs", "ort-wasm-simd-threaded.jsep.wasm"]) {
-    await cp(path.join(ortDir, f), path.join(dist, "ort", f));
+  for (const f of [
+    "ort-wasm-simd-threaded.jsep.mjs",
+    "ort-wasm-simd-threaded.jsep.wasm",
+    "ort-wasm-simd-threaded.asyncify.mjs",
+    "ort-wasm-simd-threaded.asyncify.wasm",
+    "ort-wasm-simd-threaded.jspi.mjs",
+    "ort-wasm-simd-threaded.jspi.wasm",
+    "ort-wasm-simd-threaded.mjs",
+    "ort-wasm-simd-threaded.wasm",
+  ]) {
+    if (existsSync(path.join(ortDir, f))) await cp(path.join(ortDir, f), path.join(dist, "ort", f));
   }
 
   // Voice style vectors (bundled, so voices never need a network round-trip).
