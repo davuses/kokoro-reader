@@ -15,7 +15,7 @@ export const DEFAULT_SETTINGS = {
   extraction: "smart", // smart (main article) | all (everything visible)
   readCode: false, // include <pre>/<code> blocks
   lookahead: 8, // sentences to keep synthesized ahead of playback
-  headStart: 5, // sentences synthesized before playback starts (grows automatically when synthesis is slow)
+  headStart: 1, // sentences synthesized before playback starts (grows automatically when synthesis is slower than real-time)
   sentenceGap: 0.12, // seconds of silence between sentences
 };
 

@@ -163,7 +163,7 @@ function onProgress(p) {
 
 // ---------- model lifecycle ----------
 let loadPromise = null;
-async function ensureModel() {
+async function ensureModel({ warmup = false } = {}) {
   if (model.status === "ready") return;
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
@@ -200,10 +200,10 @@ async function ensureModel() {
     model.status = "ready";
     model.progress = { ...model.progress, pct: 100 };
     emitState();
-    // Warm up (compiles WebGPU shaders / JITs the wasm) so the first real sentence is instant.
-    try {
-      await call({ type: "generate", epoch: -1, text: "Ready.", options: { voice: settings.voice, speed: 1 } });
-    } catch {}
+    // Only run background warmup on idle preload; during active play(), chunk #0 itself warms shaders/JIT immediately.
+    if (warmup && !session) {
+      call({ type: "generate", epoch: -1, text: "Ready.", options: { voice: settings.voice, speed: 1 } }).catch(() => {});
+    }
   })();
   try {
     await loadPromise;
@@ -291,8 +291,8 @@ async function play(payload) {
     return;
   }
   if (!session) return;
-  // Head start: synthesize the first few sentences before any audio plays, so playback never stutters chunk-to-chunk.
-  await startFrom(session.index, { prebuffer: Number(settings.headStart) || 5 });
+  // Head start: synthesize chunk #0 first (grows automatically only if synthesis is slower than real-time).
+  await startFrom(session.index, { prebuffer: Number(settings.headStart) || 1 });
 }
 
 async function startFrom(index, { prebuffer = 1 } = {}) {
@@ -342,7 +342,7 @@ function stopSession(status = "stopped", emit = true) {
 
 async function ensureAudio(idx, myEpoch) {
   const key = `${idx}|${voiceKey()}`;
-  if (cache.has(key)) return cache.get(key);
+  if (cache.has(key)) return { audio: cache.get(key), ms: 0 };
   if (model.status !== "ready") await ensureModel(); // e.g. unloaded during a long pause
   const text = toSpeechText(session.chunks[idx].text);
   const r = await call({
@@ -359,7 +359,7 @@ async function ensureAudio(idx, myEpoch) {
       if (i < session.index - 1) cache.delete(k);
     }
   }
-  return r.audio;
+  return { audio: r.audio, ms: r.ms || 0 };
 }
 
 async function pump() {
@@ -381,10 +381,10 @@ async function pump() {
       }
       let audio;
       try {
-        const t0 = performance.now();
-        audio = await ensureAudio(idx, myEpoch);
-        if (s.genStats && session === s) {
-          s.genStats.genMs += performance.now() - t0;
+        const res = await ensureAudio(idx, myEpoch);
+        audio = res.audio;
+        if (s.genStats && session === s && res.ms > 0) {
+          s.genStats.genMs += res.ms;
           s.genStats.audioSec += audio.length / SAMPLE_RATE;
         }
         s.failures = 0;
@@ -405,10 +405,20 @@ async function pump() {
       s.generatedUpTo = idx;
       s.ready.push({ idx, audio });
       if (!s.started && s.ready.length >= s.prebuffer && s.genStats && s.genStats.audioSec > 0) {
-        // Synthesis slower than playback (e.g. CPU) → keep buffering, up to the lookahead limit, before starting.
-        const ratio = s.genStats.genMs / 1000 / s.genStats.audioSec;
-        const maxPre = Math.min((settings.lookahead ?? 8) + 1, s.chunks.length - s.index);
-        if (ratio > 0.8 && s.prebuffer < maxPre) s.prebuffer = Math.min(maxPre, s.prebuffer + 2);
+        // Time-budget zero-stutter check: only start when buffered audio covers the estimated
+        // synthesis time of the next chunk (with a safety margin), instead of blindly waiting 5-9 chunks.
+        const nextChunk = s.chunks[idx + 1];
+        if (nextChunk) {
+          const ratio = Math.min(2.5, Math.max(0.28, s.genStats.genMs / 1000 / s.genStats.audioSec));
+          const bufSec = s.ready.reduce((sum, item) => sum + item.audio.length / SAMPLE_RATE, 0);
+          const nextAudioEstSec = Math.max(2.0, nextChunk.text.length / 13.5);
+          const margin = model.device === "webgpu" ? 1.35 : 1.3;
+          const neededSec = nextAudioEstSec * ratio * margin;
+          const maxPre = Math.min((settings.lookahead ?? 8) + 1, s.chunks.length - s.index);
+          if (bufSec < neededSec && s.prebuffer < maxPre) {
+            s.prebuffer = Math.min(maxPre, s.prebuffer + 1);
+          }
+        }
       }
       if (s.started || s.ready.length >= s.prebuffer) flushReady();
       else emitState(); // progress of the head start ("Preparing 2 / 5")
@@ -704,7 +714,7 @@ async function handle(msg) {
     case "preload":
       if (msg.settings) settings = { ...DEFAULT_SETTINGS, ...msg.settings };
       touch();
-      ensureModel().catch(() => {});
+      ensureModel({ warmup: true }).catch(() => {});
       return;
     case "unload":
       if (session) throw new Error("Can't unload while reading");
