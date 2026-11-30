@@ -417,7 +417,9 @@ async function pump() {
   try {
     while (session === s && epoch === myEpoch) {
       const idx = s.generatedUpTo + 1;
-      if (idx >= s.items.length || idx - s.itemPos > (settings.lookahead ?? 8)) {
+      const bufferedAheadSec = s.started && ctx ? Math.max(0, s.playhead - ctx.currentTime) : 0;
+      const lookaheadLimit = Math.min(settings.lookahead ?? 8, 3);
+      if (idx >= s.items.length || (s.started && (idx - s.itemPos > lookaheadLimit || bufferedAheadSec >= 10))) {
         if (s.ready.length) flushReady(); // nothing more to generate right now → start whatever we have
         break;
       }
