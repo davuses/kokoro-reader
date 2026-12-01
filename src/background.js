@@ -46,13 +46,13 @@ async function offscreenIfRunning(msg, fallback = null) {
   return offscreen(msg);
 }
 
-const IDLE_STATE = { model: { status: "unloaded", progress: { pct: 0, loaded: 0, total: 0 } }, session: null, export: null };
+const IDLE_STATE = { model: { status: "unloaded", progress: { pct: 0, loaded: 0, total: 0 } }, session: null };
 
 async function closeOffscreenIfIdle() {
   if (!(await hasOffscreen())) return;
   try {
     const st = await offscreen({ type: "getState" });
-    if (st?.session || st?.export || st?.model?.status === "loading") return;
+    if (st?.session || st?.model?.status === "loading") return;
   } catch {}
   await chrome.offscreen.closeDocument().catch(() => {});
   lastState = { ...IDLE_STATE, model: { ...IDLE_STATE.model, cached: await modelCached() } };
@@ -149,8 +149,6 @@ async function route(msg, sender) {
     case "engineIdle":
       await closeOffscreenIfIdle();
       return;
-    case "download":
-      return chrome.downloads.download({ url: msg.url, filename: msg.filename || "kokoro-reader.wav", saveAs: msg.saveAs !== false });
 
     // --- from content scripts ---
     case "cs:play": {
@@ -215,16 +213,6 @@ async function route(msg, sender) {
       await closeOffscreenIfIdle();
       return { ok: true };
     }
-    case "ui:exportWav": {
-      const tab = await activeTab();
-      const res = await tabAction(tab.id, "getChunks", { mode: msg.mode, selectionOnly: msg.selectionOnly });
-      if (!res || !res.chunks?.length) throw new Error("No readable text found on this page");
-      const safe = (tab.title || "page").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 80);
-      offscreen({ type: "exportWav", chunks: res.chunks, filename: `${safe}.wav`, saveAs: msg.saveAs !== false }).catch((e) => console.warn(e));
-      return { total: res.chunks.length };
-    }
-    case "ui:cancelExport":
-      return offscreen({ type: "cancelExport" });
     default:
       throw new Error(`Unknown message: ${msg.type}`);
   }

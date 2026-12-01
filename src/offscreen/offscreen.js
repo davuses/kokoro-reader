@@ -2,8 +2,7 @@
 // It only has access to chrome.runtime, so everything else is routed through the service worker.
 import { DEFAULT_SETTINGS, resolveModelConfig } from "../shared/settings.js";
 import { VOICES } from "../shared/voices.js";
-import { encodeWav, SAMPLE_RATE } from "../engine/audio.js";
-import { toSpeechText } from "../shared/chunker.js";
+import { SAMPLE_RATE } from "../engine/audio.js";
 
 const TARGET = "offscreen";
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
@@ -33,7 +32,7 @@ setInterval(checkIdle, 15000);
 async function checkIdle() {
   const minutes = Number(settings.idleUnload);
   if (!minutes || minutes <= 0) return; // "keep loaded"
-  if (exportJob || loadPromise) return;
+  if (loadPromise) return;
   const idleFor = Date.now() - lastActivity;
   if (idleFor < minutes * 60000) return;
   if (session && session.status !== "paused") return; // actively reading
@@ -701,49 +700,6 @@ async function preview({ voice, text }) {
   return { ok: true, ms: r.ms };
 }
 
-// ---------- WAV export ----------
-let exportJob = null;
-async function exportWav({ chunks, filename, saveAs = true }) {
-  if (exportJob) throw new Error("An export is already running");
-  touch();
-  exportJob = { index: 0, total: chunks.length, cancelled: false };
-  emitState();
-  try {
-    await ensureModel();
-    const parts = [];
-    let totalLen = 0;
-    const gap = new Float32Array(Math.round(SAMPLE_RATE * (settings.sentenceGap ?? 0.12)));
-    for (let i = 0; i < chunks.length; i++) {
-      if (exportJob.cancelled) throw new Error("Export cancelled");
-      const r = await call({
-        type: "generate",
-        epoch: -1,
-        text: toSpeechText(chunks[i].text),
-        options: { voice: settings.voice, speed: settings.speed, blendVoice: settings.blendVoice, blendRatio: settings.blendRatio },
-      });
-      parts.push(r.audio, gap);
-      totalLen += r.audio.length + gap.length;
-      exportJob.index = i + 1;
-      throttledEmit();
-    }
-    const all = new Float32Array(totalLen);
-    let off = 0;
-    for (const p of parts) {
-      all.set(p, off);
-      off += p.length;
-    }
-    const blob = new Blob([encodeWav(all)], { type: "audio/wav" });
-    const url = URL.createObjectURL(blob);
-    await chrome.runtime.sendMessage({ target: "background", type: "download", url, filename, saveAs });
-    setTimeout(() => URL.revokeObjectURL(url), 120000);
-    return { ok: true, seconds: totalLen / SAMPLE_RATE };
-  } finally {
-    exportJob = null;
-    touch();
-    emitState();
-  }
-}
-
 // ---------- cache management ----------
 async function cacheInfo() {
   const out = { entries: 0, bytes: 0 };
@@ -803,7 +759,6 @@ function publicState(extra) {
           activeWords,
         }
       : null,
-    export: exportJob ? { index: exportJob.index, total: exportJob.total } : null,
     settings: { voice: settings.voice, speed: settings.speed },
     ...extra,
   };
@@ -879,11 +834,6 @@ async function handle(msg) {
       return publicState();
     case "preview":
       return preview(msg);
-    case "exportWav":
-      return exportWav(msg);
-    case "cancelExport":
-      if (exportJob) exportJob.cancelled = true;
-      return;
     case "cacheInfo":
       return cacheInfo();
     case "clearCache":

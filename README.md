@@ -13,9 +13,9 @@ A Chrome extension that reads web pages aloud with the **Kokoro-82M v1.0** neura
   - **British Male:** George, Fable
   - Blend any two voices at custom ratios in Settings.
 - **Daily-driver reading UX:**
-  - Smart article extraction (skips navs, sidebars, footers), **Pick element** mode, **Read selection**, and **Alt+Click** any paragraph to start reading right there.
-  - Light- and dark-page-aware sentence highlighting, respectful auto-scroll with `↑ Back to reading`, and per-URL resume pills.
-  - Compact/expanded frosted-glass in-page mini-player with custom speed popover (`0.7×`–`2×`), OS media-key support (`MediaSession`), and full-page **Save as WAV** export.
+  - Readability-style smart article extraction (skips navs, sidebars, infoboxes, newsletters, related-article grids, and comments), **Pick element** mode, **Read selection**, and **Alt+Click** any paragraph to start reading right there.
+  - Real-time **word-by-word + sentence highlighting** (light- and dark-page aware, powered by timestamped Kokoro token durations), clean footnote/citation/URL skipping, respectful auto-scroll with `↑ Back to reading`, and per-URL resume pills.
+  - Compact/expanded frosted-glass in-page mini-player with custom speed popover (`0.7×`–`2×`) and OS media-key support (`MediaSession`).
   - On-demand model loading with configurable idle unload to free RAM/VRAM automatically.
 
 ## Quickstart

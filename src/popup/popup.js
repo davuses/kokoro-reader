@@ -164,11 +164,6 @@ function render() {
         : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>';
   }
 
-  const ex = state.export;
-  $("#export-status").textContent = ex ? `${ex.index} / ${ex.total}` : "";
-  $("#btn-cancel-export").hidden = !ex;
-  $("#btn-export").disabled = !!ex;
-
   if (state.settings?.voice && state.settings.voice !== $("#voice").value) {
     $("#voice").value = state.settings.voice;
     $("#voice-tagline").textContent = cleanCopy(VOICES[state.settings.voice]?.tagline);
@@ -218,13 +213,6 @@ function bindActions() {
   );
   $("#btn-load").addEventListener("click", () => act(() => bg({ type: "ui:loadModel" })));
   $("#btn-settings").addEventListener("click", () => chrome.runtime.openOptionsPage());
-  $("#btn-export").addEventListener("click", () =>
-    act(async () => {
-      const r = await bg({ type: "ui:exportWav", mode: settings.extraction });
-      $("#export-status").textContent = `0 / ${r.total}`;
-    }),
-  );
-  $("#btn-cancel-export").addEventListener("click", () => act(() => bg({ type: "ui:cancelExport" })));
   document
     .querySelectorAll("#now-playing button[data-act]")
     .forEach((b) => b.addEventListener("click", () => act(() => bg({ type: "ui:control", action: b.dataset.act }))));

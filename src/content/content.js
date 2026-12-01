@@ -145,6 +145,46 @@ function main() {
     return { text: acc.chars.join(""), nodes: acc.nodes, offs: acc.offs };
   }
 
+  const HARD_BOILERPLATE_RE =
+    /\b(mw-editsection|mw-jump-link|navbox|reflist|references|infobox|toc|table-of-contents|disqus|comment-list|comments-section|cookie-banner|cookie-consent)\b/i;
+  const SOFT_BOILERPLATE_RE =
+    /\b(comment|comments|related|recommended|read-next|more-stories|newsletter|subscribe|signup|sign-up|share|social|promo|sponsor|advert|ad-slot|cookie|consent|breadcrumb|author-bio|byline|tag-list|tags|pagination|pager|sidebar)\b/i;
+  const OK_CONTENT_RE = /\b(article|body|content|entry|main|post|story|prose|markdown|column)\b/i;
+  const TRAILING_STOP_RE =
+    /^(related\s+(articles|posts|stories|reading|content)|recommended(\s+for\s+you)?|read\s+next|more\s+(from\b.*|stories|like\s+this)|comments?(\s*\(\d+\))?|leave\s+a\s+(comment|reply)|subscribe(\s+to\b.*)?|sign\s+up(\s+for\b.*)?|references|external\s+links|see\s+also|further\s+reading)$/i;
+  const PROTECTED_TAGS = new Set(["ARTICLE", "MAIN", "P", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6"]);
+
+  function elSig(el) {
+    const cls = typeof el.className === "string" ? el.className : "";
+    return `${cls} ${el.id || ""}`;
+  }
+
+  function paragraphChars(el) {
+    let n = 0;
+    const ps = el.querySelectorAll ? el.querySelectorAll("p") : [];
+    for (const p of ps) {
+      const t = (p.textContent || "").trim();
+      if (t.length >= 40) n += t.length;
+    }
+    return n;
+  }
+
+  function linkDensityOf(el) {
+    const text = (el.textContent || "").trim();
+    if (!text.length) return 0;
+    let linkLen = 0;
+    for (const a of el.querySelectorAll("a")) linkLen += (a.textContent || "").trim().length;
+    return Math.min(1, linkLen / text.length);
+  }
+
+  function hasProseParagraph(el) {
+    for (const p of el.querySelectorAll("p")) {
+      const t = (p.textContent || "").trim();
+      if (t.length >= 120 && /[.!?]/.test(t)) return true;
+    }
+    return false;
+  }
+
   /**
    * Collect readable blocks under `root`.
    * @param {Element} root
@@ -153,8 +193,34 @@ function main() {
   function collectBlocks(root, { mode = "smart", range = null } = {}) {
     const blocks = [];
     const seenTexts = new Set();
-    const smartRoot = mode === "smart" && (root === document.body || root === document.documentElement);
+    const isSmart = mode === "smart" && !range;
+    const smartRoot = isSmart && (root === document.body || root === document.documentElement);
+    const rootPChars = isSmart ? Math.max(1, paragraphChars(root)) : 1;
     const host = document.querySelector(HOST_TAG);
+    let proseBlocks = 0;
+    let proseChars = 0;
+    let stoppedTrailing = false;
+
+    function isBoilerplateContainer(el) {
+      if (!isSmart || PROTECTED_TAGS.has(el.tagName)) return false;
+      const sig = elSig(el);
+      if (HARD_BOILERPLATE_RE.test(sig)) {
+        // Guard: never drop a container holding >= 35% of the root's paragraph prose
+        if (paragraphChars(el) >= rootPChars * 0.35) return false;
+        return true;
+      }
+      if (SOFT_BOILERPLATE_RE.test(sig) && !OK_CONTENT_RE.test(sig)) {
+        if (paragraphChars(el) < rootPChars * 0.25) return true;
+      }
+      // Link-density guard (works even on obfuscated Tailwind / CSS-module "Related Stories" cards)
+      if (/^(DIV|SECTION|UL|OL)$/.test(el.tagName)) {
+        const links = el.querySelectorAll("a");
+        if (links.length >= 3 && linkDensityOf(el) > 0.55 && !hasProseParagraph(el) && paragraphChars(el) < rootPChars * 0.25) {
+          return true;
+        }
+      }
+      return false;
+    }
 
     function skipEl(el) {
       if (el === host || SKIP_TAGS.has(el.tagName)) return true;
@@ -163,7 +229,8 @@ function main() {
       if (range && !range.intersectsNode(el)) return true;
       const role = el.getAttribute("role");
       if (smartRoot && (STRUCTURAL_TAGS.has(el.tagName) || (role && STRUCTURAL_ROLES.has(role)))) return true;
-      if (!smartRoot && mode === "smart" && (el.tagName === "NAV" || (role && role === "navigation"))) return true;
+      if (!smartRoot && isSmart && (STRUCTURAL_TAGS.has(el.tagName) || (role && STRUCTURAL_ROLES.has(role)))) return true;
+      if (isBoilerplateContainer(el)) return true;
       if (!settings.readCode && el.tagName === "PRE") return true;
       return false;
     }
@@ -260,6 +327,18 @@ function main() {
         if (seenTexts.has(b.text)) return;
         seenTexts.add(b.text);
       }
+      // Trailing boilerplate heading cutoff ("Related Articles", "Comments", "Read Next", "References", etc.)
+      // Only fires after real article prose has been collected; preserves "Related Work" / "Discussion".
+      if (isSmart && /^H[1-6]$/.test(container.tagName) && proseBlocks >= 2 && proseChars >= 200) {
+        if (TRAILING_STOP_RE.test(b.text.trim())) {
+          stoppedTrailing = true;
+          return;
+        }
+      }
+      if (!/^H[1-6]$/.test(container.tagName) && b.text.length >= 40) {
+        proseBlocks++;
+        proseChars += b.text.length;
+      }
       blocks.push({ el: container, ...b });
     }
 
@@ -291,13 +370,15 @@ function main() {
     }
 
     function visit(el, isRoot = false) {
+      if (stoppedTrailing) return;
       if (!isRoot && skipEl(el)) return;
       let run = [];
       const flush = () => {
-        if (run.length) pushBlock(el, run);
+        if (!stoppedTrailing && run.length) pushBlock(el, run);
         run = [];
       };
       for (const child of renderedChildren(el)) {
+        if (stoppedTrailing) break;
         if (child.nodeType === Node.TEXT_NODE) {
           run.push(child);
           continue;
@@ -313,7 +394,7 @@ function main() {
         }
         if (isBlockLevel(child) || cs(child).display === "contents" || hasBlockDescendant(child)) {
           flush();
-          visit(child);
+          if (!stoppedTrailing) visit(child);
         } else {
           run.push(child);
         }
@@ -332,22 +413,50 @@ function main() {
     return r;
   }
 
-  /** Find the main content container for "smart" mode. */
+  /** Find the main article container for "smart" mode using Readability-style paragraph & link density scoring. */
   function findMainRoot() {
     const body = document.body;
-    const bodyLen = (body.innerText || "").length;
-    const candidates = [...document.querySelectorAll("article, main, [role=main], [itemprop=articleBody], .post-content, .entry-content, .article-body, #content, #main")];
-    let best = null;
-    let bestLen = 0;
-    for (const c of candidates) {
-      if (isHiddenEl(c)) continue;
-      const len = (c.innerText || "").length;
-      if (len > bestLen) {
-        best = c;
-        bestLen = len;
+    const candidateSet = new Set(
+      document.querySelectorAll(
+        "article, main, [role=main], [itemprop=articleBody], .post-content, .entry-content, .article-body, #content, #main",
+      ),
+    );
+    // Also score immediate parent containers of substantial <p> elements (covers non-semantic divs / SPAs)
+    for (const p of document.querySelectorAll("p")) {
+      if ((p.textContent || "").trim().length >= 80 && p.parentElement && p.parentElement !== body) {
+        candidateSet.add(p.parentElement);
       }
     }
-    if (best && bestLen > 400 && bestLen > bodyLen * 0.25) return best;
+
+    let best = null;
+    let bestScore = 0;
+    let bestPChars = 0;
+    for (const c of candidateSet) {
+      if (c === body || c === document.documentElement || isHiddenEl(c)) continue;
+      const sig = elSig(c);
+      if (HARD_BOILERPLATE_RE.test(sig) && !PROTECTED_TAGS.has(c.tagName)) continue;
+      if (STRUCTURAL_TAGS.has(c.tagName)) continue;
+
+      const pChars = paragraphChars(c);
+      const rawLen = (c.innerText || "").trim().length;
+      if (pChars < 160 && rawLen < 400) continue;
+
+      const ld = linkDensityOf(c);
+      let bonus = 1.0;
+      if (c.tagName === "ARTICLE" || c.matches?.("[itemprop=articleBody], .post-content, .entry-content, .article-body")) {
+        bonus = 1.35;
+      } else if (c.tagName === "MAIN" || c.getAttribute("role") === "main") {
+        bonus = 1.15;
+      }
+      const baseText = pChars >= 160 ? pChars : rawLen * 0.5;
+      const score = baseText * (1 - Math.min(0.85, ld)) * bonus;
+      if (score > bestScore) {
+        best = c;
+        bestScore = score;
+        bestPChars = pChars;
+      }
+    }
+    if (best && (bestPChars >= 160 || bestScore >= 250)) return best;
     return body;
   }
 
@@ -357,8 +466,9 @@ function main() {
     if (mode === "smart") {
       const root = findMainRoot();
       blocks = collectBlocks(root, { mode: "smart" });
-      if (root !== document.body && blocks.length === 0) blocks = collectBlocks(document.body, { mode: "smart" });
-      if (blocks.length === 0) blocks = collectBlocks(document.body, { mode: "all" });
+      const totalChars = (bs) => bs.reduce((n, b) => n + b.text.length, 0);
+      if (root !== document.body && totalChars(blocks) < 120) blocks = collectBlocks(document.body, { mode: "smart" });
+      if (totalChars(blocks) < 120) blocks = collectBlocks(document.body, { mode: "all" });
     } else {
       blocks = collectBlocks(document.body, { mode: "all" });
     }
