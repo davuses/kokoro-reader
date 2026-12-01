@@ -41,7 +41,6 @@ This runs a clean production build and writes `release/kokoro-reader-v<version>.
 
 ## Keyboard Shortcuts
 
-- `Alt+Shift+R` — Read page / play–pause
 - `Alt+Shift+E` — Pick an element on the page (`↑`/`↓` to grow/shrink selection, `Esc` to cancel)
 - `Alt+Shift+S` — Read selected text
 - `Alt+Shift+X` — Stop reading

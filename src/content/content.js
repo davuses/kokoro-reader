@@ -19,16 +19,20 @@ import { DEFAULT_SETTINGS, saveSettings } from "../shared/settings.js";
 
 function main() {
   const HOST_TAG = "kokoro-reader-ui";
-  window.__kokoroReaderInstance = {
-    alive() {
-      try {
-        return !!chrome.runtime?.id;
-      } catch {
-        return false;
-      }
-    },
+  const ac = new AbortController();
+  const { signal } = ac;
+  const isAlive = () => {
+    try {
+      return !!chrome.runtime?.id;
+    } catch {
+      return false;
+    }
+  };
+  const instance = {
+    alive: isAlive,
     teardown() {
-      document.querySelector(HOST_TAG)?.remove();
+      ac.abort();
+      document.querySelectorAll(HOST_TAG).forEach((n) => n.remove());
       document.querySelectorAll(".kokoro-reader-pick-overlay, .kokoro-reader-pick-label").forEach((n) => n.remove());
       document.documentElement.classList.remove("kokoro-reader-picking");
       try {
@@ -41,6 +45,7 @@ function main() {
       } catch {}
     },
   };
+  window.__kokoroReaderInstance = instance;
   const HL_CURRENT = "kokoro-reader-current";
   const HL_BLOCK = "kokoro-reader-block";
   const HL_CURRENT_DARK = "kokoro-reader-current-dark";
@@ -64,9 +69,10 @@ function main() {
   document.addEventListener(
     "contextmenu",
     (e) => {
+      if (!isAlive()) return instance.teardown();
       lastContext = { x: e.clientX, y: e.clientY, target: e.target };
     },
-    true,
+    { capture: true, signal },
   );
 
   // =====================================================================
@@ -520,8 +526,8 @@ function main() {
       ui.setBackVisible(true);
     }
   }
-  window.addEventListener("wheel", markUserScrolled, { passive: true });
-  window.addEventListener("touchmove", markUserScrolled, { passive: true });
+  window.addEventListener("wheel", markUserScrolled, { passive: true, signal });
+  window.addEventListener("touchmove", markUserScrolled, { passive: true, signal });
 
   function isDarkSurface(el) {
     const start = el?.nodeType === Node.ELEMENT_NODE ? el : el?.parentElement;
@@ -1170,6 +1176,8 @@ function main() {
 
     function ensure() {
       if (host && host.isConnected) return;
+      // Remove any orphaned player hosts left by a previous extension lifecycle
+      document.querySelectorAll(HOST_TAG).forEach((n) => n.remove());
       host = document.createElement(HOST_TAG);
       host.style.cssText = "all:initial;position:fixed;z-index:2147483646;";
       root = host.attachShadow({ mode: "closed" });
@@ -1198,7 +1206,7 @@ function main() {
           <div class="kr-bar" title="Click to jump"><div class="kr-bar-track"><div class="kr-fill"></div></div></div>
           <div class="kr-controls">
             <button data-act="prev" title="Previous sentence (Alt+Shift+←)" aria-label="Previous sentence">${ICONS.prev}</button>
-            <button class="primary" data-act="toggle" title="Play / pause (Alt+Shift+R)" aria-label="Play or pause">${ICONS.pause}</button>
+            <button class="primary" data-act="toggle" title="Play / pause" aria-label="Play or pause">${ICONS.pause}</button>
             <button data-act="next" title="Next sentence (Alt+Shift+→)" aria-label="Next sentence">${ICONS.next}</button>
             <button data-act="stop" title="Stop" aria-label="Stop">${ICONS.stop}</button>
             <span class="kr-spacer"></span>
@@ -1214,7 +1222,7 @@ function main() {
           </div>
         </div>
         <div class="kr-compact" part="drag-compact">
-          <button class="primary compact-toggle" data-act="toggle" title="Play / pause (Alt+Shift+R)" aria-label="Play or pause">${ICONS.pause}</button>
+          <button class="primary compact-toggle" data-act="toggle" title="Play / pause" aria-label="Play or pause">${ICONS.pause}</button>
           <div class="kr-bar-compact" title="Click to jump"><div class="kr-bar-track"><div class="kr-fill"></div></div></div>
           <span class="kr-count">–</span>
           <button class="icon" data-act="collapse" title="Expand player" aria-label="Expand player">${ICONS.expand}</button>
@@ -1462,24 +1470,30 @@ function main() {
   }
 
   // Keyboard control while the player is visible (only when focus isn't in an editable field).
-  document.addEventListener("keydown", (e) => {
-    if (!lastPlayerState?.session || picker) return;
-    const t = e.target;
-    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
-    if (!(e.altKey && e.shiftKey) || e.ctrlKey || e.metaKey) return;
-    if (e.key === "ArrowRight") {
-      e.preventDefault();
-      control("next");
-    } else if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      control("prev");
-    }
-  });
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (!isAlive()) return instance.teardown();
+      if (!lastPlayerState?.session || picker) return;
+      const t = e.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      if (!(e.altKey && e.shiftKey) || e.ctrlKey || e.metaKey) return;
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        control("next");
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        control("prev");
+      }
+    },
+    { signal },
+  );
 
   // Alt+Click any sentence on the page to start reading immediately from that point.
   document.addEventListener(
     "click",
     (e) => {
+      if (!isAlive()) return instance.teardown();
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0 || picker) return;
       const t = e.target;
       if (!t || t.tagName === HOST_TAG.toUpperCase() || t.closest?.(HOST_TAG)) return;
@@ -1496,7 +1510,7 @@ function main() {
       }
       if (idx >= 0) startSession(blocks, idx);
     },
-    true,
+    { capture: true, signal },
   );
 
   // =====================================================================

@@ -38,10 +38,6 @@
     }
   ],
   "commands": {
-    "read-page-or-toggle": {
-      "suggested_key": { "default": "Alt+Shift+R" },
-      "description": "Read page aloud / play–pause"
-    },
     "read-selection": {
       "suggested_key": { "default": "Alt+Shift+S" },
       "description": "Read selected text"
