@@ -71,7 +71,6 @@ async function copyStatic() {
   for (const [pkg, file] of [
     ["kokoro-js", "LICENSE"],
     ["phonemizer", "LICENSE"],
-    ["@huggingface/transformers", "LICENSE"],
     ["onnxruntime-web", "LICENSE"],
   ]) {
     const src = path.join(root, "node_modules", pkg, file);

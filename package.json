@@ -13,12 +13,11 @@
     "test:chunker": "node test/chunker.test.mjs"
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.3.2",
-    "kokoro-js": "^1.2.1",
     "onnxruntime-web": "^1.31.1",
     "phonemizer": "^1.2.1"
   },
   "devDependencies": {
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.25.0",
+    "kokoro-js": "^1.2.1"
   }
 }

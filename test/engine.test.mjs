@@ -1,16 +1,19 @@
-// Smoke test for the engine on Node (CPU). Downloads the q8 model (~90 MB) into ./test/.cache on first run.
+// Smoke test for the engine on Node (CPU).
 // Usage: node test/engine.test.mjs [voice] [dtype]
 import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
 import path from "node:path";
-import { env } from "@huggingface/transformers";
 import { KokoroEngine, encodeWav, SAMPLE_RATE } from "../src/engine/kokoro.js";
-import { phonemize } from "../src/engine/phonemize.js";
+import { phonemize, setLexiconLoader } from "../src/engine/phonemize.js";
 import { chunkText, toSpeechText } from "../src/shared/chunker.js";
 
 const voice = process.argv[2] || "af_heart";
 const dtype = process.argv[3] || "q8";
 
-env.cacheDir = path.resolve("test/.cache");
+setLexiconLoader(async (lang) => {
+  const gz = await readFile(path.resolve(`src/engine/lexicons/${lang}.json.gz`));
+  return JSON.parse(gunzipSync(gz).toString("utf8"));
+});
 
 console.log("phonemes:", await phonemize("Dr. Smith paid $5.50 at 3:30 for 2 kokoro tickets.", "a"));
 
