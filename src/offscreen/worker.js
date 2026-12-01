@@ -69,10 +69,10 @@ self.onmessage = async (e) => {
               return;
             }
             const t0 = performance.now();
-            const { audio, sampleRate, phonemes } = await engine.generate(text, options);
+            const { audio, sampleRate, phonemes, words } = await engine.generate(text, options);
             // copy() so the transferred buffer has no leftover bytes from the original tensor storage
             const out = audio.slice();
-            post({ type: "audio", id, audio: out, sampleRate, phonemes, ms: Math.round(performance.now() - t0) }, [out.buffer]);
+            post({ type: "audio", id, audio: out, sampleRate, phonemes, words, ms: Math.round(performance.now() - t0) }, [out.buffer]);
           })
           .catch((err) => post({ type: "error", id, error: String(err?.message || err) }));
         break;

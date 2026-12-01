@@ -220,6 +220,8 @@ async function init() {
   bind("lookahead", { parse: Number });
   bind("headStart", { parse: Number });
   bind("highlight", { type: "checkbox" });
+  bind("wordHighlight", { type: "checkbox" });
+  bind("skipCitations", { type: "checkbox" });
   bind("autoScroll", { type: "checkbox" });
   bind("miniPlayer", { type: "checkbox" });
   bind("readCode", { type: "checkbox" });

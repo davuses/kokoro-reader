@@ -21,6 +21,14 @@
 ::highlight(kokoro-reader-block-dark) {
   background-color: rgba(239, 90, 56, 0.10);
 }
+::highlight(kokoro-reader-word) {
+  background-color: rgba(217, 70, 38, 0.34);
+  color: #111214;
+}
+::highlight(kokoro-reader-word-dark) {
+  background-color: rgba(239, 90, 56, 0.56);
+  color: #ffffff;
+}
 
 .kokoro-reader-pick-overlay {
   position: fixed !important;

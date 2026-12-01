@@ -10,10 +10,12 @@ export const DEFAULT_SETTINGS = {
   dtype: "auto", // auto | fp32 | fp16 | q8 | q4 | q4f16
   idleUnload: 5, // minutes of inactivity before the model (and engine) is unloaded; 0 = keep loaded & preload at startup
   highlight: true, // highlight the sentence being read
+  wordHighlight: true, // highlight each word in sync with speech
   autoScroll: true,
   miniPlayer: true, // floating in-page player
   extraction: "smart", // smart (main article) | all (everything visible)
   readCode: false, // include <pre>/<code> blocks
+  skipCitations: true, // skip footnote markers, inline citations [1], and raw URLs
   lookahead: 2, // sentences to keep synthesized ahead of playback
   headStart: 1, // sentences synthesized before playback starts (grows automatically when synthesis is slower than real-time)
   sentenceGap: 0.16, // seconds of silence between sentences

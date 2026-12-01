@@ -4,9 +4,9 @@
 //  - Optional voice blending (weighted mix of two style vectors)
 //  - Reuses browser Cache Storage ("transformers-cache") for model weights
 //  - Trailing/leading silence trimming for gapless sentence playback
-import { phonemize, loadLexicon, setLexiconLoader } from "./phonemize.js";
-import { SAMPLE_RATE, trimSilence } from "./audio.js";
-export { SAMPLE_RATE, trimSilence, encodeWav } from "./audio.js";
+import { phonemize, phonemizeWithWords, loadLexicon, setLexiconLoader } from "./phonemize.js";
+import { SAMPLE_RATE, trimSilenceWithOffset } from "./audio.js";
+export { SAMPLE_RATE, trimSilence, trimSilenceWithOffset, encodeWav } from "./audio.js";
 
 let _ortWasm = null;
 let _ortWebgpu = null;
@@ -19,7 +19,7 @@ async function loadOrt(device) {
   return _ortWasm;
 }
 
-export const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX";
+export const MODEL_ID = "onnx-community/Kokoro-82M-v1.0-ONNX-timestamped";
 const STYLE_DIM = 256;
 const MAX_TOKENS = 509;
 const CACHE_NAME = "transformers-cache";
@@ -51,16 +51,36 @@ const VOCAB = Object.freeze({
   "↓": 169, "→": 171, "↗": 172, "↘": 173, "ᵻ": 177,
 });
 
-function tokenizePhonemes(phonemes) {
+function tokenizePhonemes(phonemes, wordSpans = []) {
   const ids = [0];
+  // charToTok[i] = index in `ids` corresponding to phonemes[i] (or next emitted token)
+  const charToTok = new Int32Array(phonemes.length + 1);
   for (let i = 0; i < phonemes.length && ids.length <= MAX_TOKENS; i++) {
+    charToTok[i] = ids.length;
     const id = VOCAB[phonemes[i]];
     if (id !== undefined) ids.push(id);
   }
+  const endTok = ids.length;
+  for (let i = phonemes.length; i >= 0 && charToTok[i] === 0 && i > 0; i--) {
+    charToTok[i] = endTok;
+  }
+  charToTok[phonemes.length] = endTok;
   ids.push(0);
+
+  const tokenWords = [];
+  for (const w of wordSpans) {
+    const psStart = Math.max(0, Math.min(w.psStart, phonemes.length));
+    const psEnd = Math.max(psStart, Math.min(w.psEnd, phonemes.length));
+    const tokStart = charToTok[psStart] || 1;
+    const tokEnd = charToTok[psEnd] || endTok;
+    if (tokEnd > tokStart && tokStart < ids.length - 1) {
+      tokenWords.push({ s: w.charStart, e: w.charEnd, tokStart, tokEnd });
+    }
+  }
+
   const arr = new BigInt64Array(ids.length);
   for (let i = 0; i < ids.length; i++) arr[i] = BigInt(ids[i]);
-  return arr;
+  return { tokenIds: arr, tokenWords };
 }
 
 async function fetchModelBytes(dtype, progress) {
@@ -204,16 +224,16 @@ export class KokoroEngine {
 
   /**
    * @param {string} text
-   * @param {{voice?:string, speed?:number, blendVoice?:string|null, blendRatio?:number}} opts
-   * @returns {Promise<{audio: Float32Array, sampleRate: number, phonemes: string}>}
+   * @param {{voice?:string, speed?:number, blendVoice?:string|null, blendRatio?:number, skipCitations?:boolean}} opts
+   * @returns {Promise<{audio: Float32Array, sampleRate: number, phonemes: string, words: {s:number,e:number,t0:number,t1:number}[]}>}
    */
-  async generate(text, { voice = "af_heart", speed = 1, blendVoice = null, blendRatio = 0.5 } = {}) {
+  async generate(text, { voice = "af_heart", speed = 1, blendVoice = null, blendRatio = 0.5, skipCitations = true } = {}) {
     if (!this.session) throw new Error("Model not loaded");
     const lang = voice.startsWith("b") ? "b" : "a";
-    const phonemes = await phonemize(text, lang);
-    if (!phonemes) return { audio: new Float32Array(0), sampleRate: SAMPLE_RATE, phonemes };
+    const { phonemes, wordSpans } = await phonemizeWithWords(text, lang, { skipCitations });
+    if (!phonemes) return { audio: new Float32Array(0), sampleRate: SAMPLE_RATE, phonemes, words: [] };
 
-    const tokenIds = tokenizePhonemes(phonemes);
+    const { tokenIds, tokenWords } = tokenizePhonemes(phonemes, wordSpans);
     const numTokens = Math.min(Math.max(tokenIds.length - 2, 0), MAX_TOKENS);
     const offset = numTokens * STYLE_DIM;
 
@@ -234,9 +254,32 @@ export class KokoroEngine {
     };
     const out = await this.session.run(feeds);
     const waveform = out.waveform || out[Object.keys(out)[0]];
+    const predDur = out.pred_dur || out.durations || null;
     const raw = waveform.data instanceof Float32Array ? waveform.data : Float32Array.from(waveform.data);
-    const audio = trimSilence(raw);
+    const { audio, trimStartSec } = trimSilenceWithOffset(raw);
+
+    const words = [];
+    if (predDur?.data?.length && tokenWords.length && raw.length > 0) {
+      const durs = predDur.data;
+      const n = durs.length;
+      const cum = new Float64Array(n + 1);
+      for (let i = 0; i < n; i++) cum[i + 1] = cum[i] + Math.max(0, Number(durs[i]) || 0);
+      const totalFrames = cum[n];
+      if (totalFrames > 0) {
+        const secPerFrame = raw.length / SAMPLE_RATE / totalFrames;
+        const audioDurSec = audio.length / SAMPLE_RATE;
+        for (const w of tokenWords) {
+          const i0 = Math.min(w.tokStart, n);
+          const i1 = Math.min(w.tokEnd, n);
+          const t0 = Math.max(0, Math.min(audioDurSec, cum[i0] * secPerFrame - trimStartSec));
+          const t1 = Math.max(t0, Math.min(audioDurSec, cum[i1] * secPerFrame - trimStartSec));
+          words.push({ s: w.s, e: w.e, t0: Number(t0.toFixed(3)), t1: Number(t1.toFixed(3)) });
+        }
+      }
+    }
+
     waveform.dispose?.();
-    return { audio, sampleRate: SAMPLE_RATE, phonemes };
+    predDur?.dispose?.();
+    return { audio, sampleRate: SAMPLE_RATE, phonemes, words };
   }
 }

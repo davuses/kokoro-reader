@@ -257,15 +257,18 @@ const cache = new Map(); // key -> Float32Array
 
 function voiceKey() {
   const blend = settings.blendVoice && settings.blendVoice !== "none" ? `+${settings.blendVoice}:${settings.blendRatio}` : "";
-  return `${settings.voice}${blend}@${settings.speed}`;
+  const cite = settings.skipCitations === false ? ":raw" : "";
+  return `${settings.voice}${blend}@${settings.speed}${cite}`;
 }
 
-/** Split long opening sentences (>90 chars) at natural clause pauses so audio starts sooner without stutters. */
+/** Split long opening sentences (>90 chars) at natural clause pauses while tracking exact charOffset in chunk text. */
 function splitOpeningClauses(text) {
-  if (text.length <= 90) return [text];
+  if (text.length <= 90) return [{ text, charOffset: 0 }];
   const parts = [];
-  let rest = text.trim();
-  while (rest.length > 90) {
+  let pos = 0;
+  while (pos < text.length && /\s/.test(text[pos])) pos++;
+  while (text.length - pos > 90) {
+    const rest = text.slice(pos);
     // Look for a natural clause boundary between char 35 and 95
     const win = rest.slice(0, 96);
     let cut = -1;
@@ -279,23 +282,27 @@ function splitOpeningClauses(text) {
       if (cut > 0) break;
     }
     if (cut < 0) break;
-    parts.push(rest.slice(0, cut).trim());
-    rest = rest.slice(cut).trim();
+    const rawPart = rest.slice(0, cut).trimEnd();
+    if (rawPart) parts.push({ text: rawPart, charOffset: pos });
+    pos += cut;
+    while (pos < text.length && /\s/.test(text[pos])) pos++;
   }
-  if (rest) parts.push(rest);
-  return parts.length ? parts : [text];
+  const tail = text.slice(pos).trimEnd();
+  if (tail) parts.push({ text: tail, charOffset: pos });
+  return parts.length ? parts : [{ text, charOffset: 0 }];
 }
 
 function buildItems(chunks, startIndex) {
   const items = [];
   for (let ci = startIndex; ci < chunks.length; ci++) {
     const chunk = chunks[ci];
-    const clauses = ci <= startIndex + 1 ? splitOpeningClauses(chunk.text) : [chunk.text];
+    const clauses = ci <= startIndex + 1 ? splitOpeningClauses(chunk.text) : [{ text: chunk.text, charOffset: 0 }];
     for (let si = 0; si < clauses.length; si++) {
       items.push({
         chunkIdx: ci,
         subIdx: si,
-        text: clauses[si],
+        text: clauses[si].text,
+        charOffset: clauses[si].charOffset,
         isLastOfChunk: si === clauses.length - 1,
         kind: chunk.kind || "other",
         isBlockEnd: !!chunk.isBlockEnd,
@@ -430,16 +437,25 @@ function stopSession(status = "stopped", emit = true) {
 async function ensureAudio(itemIdx, myEpoch) {
   const item = session.items[itemIdx];
   const key = `${item.chunkIdx}:${item.subIdx}|${voiceKey()}`;
-  if (cache.has(key)) return { audio: cache.get(key), ms: 0 };
+  if (cache.has(key)) {
+    const hit = cache.get(key);
+    return { audio: hit.audio, words: hit.words, ms: 0 };
+  }
   if (model.status !== "ready") await ensureModel(); // e.g. unloaded during a long pause
-  const text = toSpeechText(item.text);
   const r = await call({
     type: "generate",
     epoch: myEpoch,
-    text,
-    options: { voice: settings.voice, speed: settings.speed, blendVoice: settings.blendVoice, blendRatio: settings.blendRatio },
+    text: item.text,
+    options: {
+      voice: settings.voice,
+      speed: settings.speed,
+      blendVoice: settings.blendVoice,
+      blendRatio: settings.blendRatio,
+      skipCitations: settings.skipCitations !== false,
+    },
   });
-  cache.set(key, r.audio);
+  const entry = { audio: r.audio, words: r.words || [] };
+  cache.set(key, entry);
   // Evict audio we've already played.
   if (session) {
     for (const k of cache.keys()) {
@@ -447,7 +463,7 @@ async function ensureAudio(itemIdx, myEpoch) {
       if (ci < session.index - 1) cache.delete(k);
     }
   }
-  return { audio: r.audio, ms: r.ms || 0 };
+  return { audio: entry.audio, words: entry.words, ms: r.ms || 0 };
 }
 
 async function pump() {
@@ -456,7 +472,7 @@ async function pump() {
   const myEpoch = epoch;
   const s = session;
   const flushReady = () => {
-    for (const { idx, audio } of s.ready) scheduleItem(idx, audio);
+    for (const { idx, audio, words } of s.ready) scheduleItem(idx, audio, words);
     s.ready = [];
     s.started = true;
   };
@@ -471,9 +487,11 @@ async function pump() {
         break;
       }
       let audio;
+      let words = [];
       try {
         const res = await ensureAudio(idx, myEpoch);
         audio = res.audio;
+        words = res.words || [];
         if (s.genStats && session === s && res.ms > 0) {
           const itemSec = audio.length / SAMPLE_RATE;
           s.genStats.genMs += res.ms;
@@ -499,7 +517,7 @@ async function pump() {
       }
       if (session !== s || epoch !== myEpoch) return;
       s.generatedUpTo = idx;
-      s.ready.push({ idx, audio });
+      s.ready.push({ idx, audio, words });
       if (!s.started && s.ready.length >= s.prebuffer && s.genStats && s.genStats.audioSec > 0) {
         // Time-budget zero-stutter check using steady-state engineRtf (avoiding false prebuffering
         // from a one-time cold JIT/shader compile spike on item #0).
@@ -530,7 +548,7 @@ async function pump() {
   }
 }
 
-function scheduleItem(itemIdx, audio) {
+function scheduleItem(itemIdx, audio, words = []) {
   const s = session;
   const item = s.items[itemIdx];
   const c = audioContext();
@@ -543,7 +561,7 @@ function scheduleItem(itemIdx, audio) {
   src.connect(gain);
   const startAt = Math.max(s.playhead, c.currentTime + 0.005);
   const duration = buffer.duration;
-  s.sources.set(itemIdx, { src, startAt, duration, chunkIdx: item.chunkIdx, isLastOfChunk: item.isLastOfChunk, item });
+  s.sources.set(itemIdx, { src, startAt, duration, chunkIdx: item.chunkIdx, isLastOfChunk: item.isLastOfChunk, item, words });
   s.playhead = startAt + duration + gap;
   src.onended = () => {
     if (session !== s || s.sources.get(itemIdx)?.src !== src) return;
@@ -760,6 +778,17 @@ async function clearCache() {
 
 // ---------- state broadcasting ----------
 function publicState(extra) {
+  const curSrc = session?.sources?.get(session.itemPos);
+  const activeWords =
+    curSrc?.words?.length && ctx
+      ? {
+          chunkIdx: curSrc.chunkIdx,
+          charOffset: curSrc.item.charOffset || 0,
+          elapsedMs: Math.round((ctx.currentTime - curSrc.startAt) * 1000),
+          sentAt: Date.now(),
+          words: curSrc.words,
+        }
+      : null;
   return {
     model: { ...model, webgpu, threads: hwThreads, idleUnload: Number(settings.idleUnload) },
     session: session
@@ -771,6 +800,7 @@ function publicState(extra) {
           status: session.status,
           text: session.chunks[session.index]?.text || "",
           preparing: !session.started ? { ready: session.ready.length, target: session.prebuffer } : null,
+          activeWords,
         }
       : null,
     export: exportJob ? { index: exportJob.index, total: exportJob.total } : null,
@@ -808,7 +838,11 @@ async function handle(msg) {
       if (gain) gain.gain.value = settings.volume ?? 1;
       const modelChanged = prev.device !== settings.device || prev.dtype !== settings.dtype;
       const voiceChanged =
-        prev.voice !== settings.voice || prev.speed !== settings.speed || prev.blendVoice !== settings.blendVoice || prev.blendRatio !== settings.blendRatio;
+        prev.voice !== settings.voice ||
+        prev.speed !== settings.speed ||
+        prev.blendVoice !== settings.blendVoice ||
+        prev.blendRatio !== settings.blendRatio ||
+        prev.skipCitations !== settings.skipCitations;
       if (modelChanged && model.status !== "unloaded") await reloadModel();
       else if (voiceChanged) applyVoiceChange();
       emitState();

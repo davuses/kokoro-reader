@@ -105,9 +105,62 @@ export function chunkText(text) {
   return chunks.map((c) => ({ ...c, text: text.slice(c.start, c.end) })).filter((c) => /[\p{L}\p{N}]/u.test(c.text));
 }
 
-/** Text as sent to the synthesizer: make sure it ends with punctuation so prosody closes cleanly. */
-export function toSpeechText(text) {
-  const t = text.replace(/\s+/g, " ").trim();
+// Inline citation brackets: [1], [12, 14], [3–5], [citation needed], [note 2], [edit], [a]
+// Preserves 4-digit years like [2026] and meaningful acronyms/words like [PDF] or [USD].
+const INLINE_CITATION_RE =
+  /\s*\[(?:\d{1,3}(?:\s*[,;–—-]\s*\d{1,3})*|[a-z]|citation needed|note\s*\d+|clarification needed|verification needed|edit|ref\.?\s*\d*)\]/gi;
+// Parenthesized raw URLs: (https://example.com/foo) -> stripped completely
+const PAREN_URL_RE = /\s*\((?:https?:\/\/|www\.)[^\s)]+\)/gi;
+// Bare URLs: https://example.com/very/long/path -> spoken as readable hostname (e.g. "example.com")
+const BARE_URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>()[\]"']+/gi;
+
+/**
+ * Clean spoken text while optionally returning character-exact replacement spans
+ * so word-level DOM highlighting stays aligned with the original chunk string.
+ */
+export function cleanSpeechSpans(text, { skipCitations = true } = {}) {
+  if (!skipCitations) return [];
+  const edits = [];
+  const addMatch = (re, replacer) => {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (edits.some((e) => start < e.end && end > e.start)) continue;
+      edits.push({ start, end, replace: replacer(m[0]) });
+    }
+  };
+  addMatch(PAREN_URL_RE, () => "");
+  addMatch(INLINE_CITATION_RE, () => "");
+  addMatch(BARE_URL_RE, (raw) => {
+    try {
+      const u = new URL(raw.startsWith("http") ? raw : `https://${raw}`);
+      return u.hostname.replace(/^www\./i, "").replace(/\./g, " dot ");
+    } catch {
+      return "";
+    }
+  });
+  edits.sort((a, b) => a.start - b.start);
+  return edits;
+}
+
+/** Text as sent to the synthesizer: clean citations/URLs and close prosody with punctuation. */
+export function toSpeechText(text, { skipCitations = true } = {}) {
+  let out = text;
+  if (skipCitations) {
+    const edits = cleanSpeechSpans(out, { skipCitations: true });
+    if (edits.length) {
+      let built = "";
+      let prev = 0;
+      for (const e of edits) {
+        built += out.slice(prev, e.start) + e.replace;
+        prev = e.end;
+      }
+      out = built + out.slice(prev);
+    }
+  }
+  const t = out.replace(/\s+/g, " ").trim();
   if (!t) return t;
   return /[.!?…:;,]["'”’)\]]*$/.test(t) ? t : `${t}.`;
 }

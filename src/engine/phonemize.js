@@ -2,7 +2,8 @@
 // Uses official Misaki US/GB lexicons (hexgrad/misaki, Apache-2.0) with automatic E2M-mapped
 // eSpeak-NG ("phonemizer") fallback for out-of-vocabulary words, proper nouns, and numbers.
 import { phonemize as espeakng } from "phonemizer";
-import { phonemizeClause, espeakToMisaki, loadLexicon, setLexiconLoader } from "./misaki.js";
+import { phonemizeClause, phonemizeEntries, espeakToMisaki, loadLexicon, setLexiconLoader } from "./misaki.js";
+import { cleanSpeechSpans } from "../shared/chunker.js";
 export { loadLexicon, setLexiconLoader };
 
 function split(text, regex) {
@@ -156,4 +157,103 @@ export async function phonemize(text, language = "a", norm = true) {
     .replace(/ z(?=[;:,.!?¡¿—…"«»“” ]|$)/g, "z");
   if (language === "a") processed = processed.replace(/(?<=nˈIn)ti(?!ː)/g, "di");
   return processed.trim();
+}
+
+function postProcessPhonemes(ps, language) {
+  let processed = ps
+    .replace(/kəkˈoːɹoʊ/g, "kˈOkəɹO")
+    .replace(/kəkˈɔːɹəʊ/g, "kˈQkəɹQ")
+    .replace(/ʲ/g, "j")
+    .replace(/r/g, "ɹ")
+    .replace(/x/g, "k")
+    .replace(/ɬ/g, "l")
+    .replace(/(?<=[a-zɹː])(?=hˈʌndɹɪd)/g, " ")
+    .replace(/ z(?=[;:,.!?¡¿—…"«»“” ]|$)/g, "z");
+  if (language === "a") processed = processed.replace(/(?<=nˈIn)ti(?!ː)/g, "di");
+  return processed;
+}
+
+const RAW_SCAN_RE =
+  /[$£]\d[\d,]*(?:\.\d+)?|\b(?:Dr|Mr|Mrs|Ms|Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec)\.|[A-Za-z0-9]+(?:['’.:-][A-Za-z0-9]+)*|[;:,.!?¡¿—…"«»“”(){}\[\]]+/g;
+
+/**
+ * Phonemize raw chunk text while returning character-exact word spans in the original chunk string.
+ * Applies citation/URL skipping cleanly without shifting DOM character offsets.
+ * @param {string} text
+ * @param {"a"|"b"} language
+ * @param {{skipCitations?: boolean}} [opts]
+ * @returns {Promise<{phonemes: string, wordSpans: {charStart:number, charEnd:number, psStart:number, psEnd:number}[]}>}
+ */
+export async function phonemizeWithWords(text, language = "a", { skipCitations = true } = {}) {
+  const edits = cleanSpeechSpans(text, { skipCitations });
+  const entries = [];
+
+  const scanSlice = (from, to) => {
+    const sub = text.slice(from, to);
+    RAW_SCAN_RE.lastIndex = 0;
+    let m;
+    while ((m = RAW_SCAN_RE.exec(sub)) !== null) {
+      const tok = m[0];
+      const charStart = from + m.index;
+      const charEnd = charStart + tok.length;
+      if (/^[;:,.!?¡¿—…"«»“”(){}\[\]]+$/.test(tok)) {
+        // Preserve trailing space after punctuation for natural pauses
+        const hasSpaceAfter = charEnd < to && /\s/.test(text[charEnd]);
+        entries.push({ kind: "punct", text: tok + (hasSpaceAfter ? " " : ""), charStart, charEnd });
+      } else {
+        entries.push({ kind: "word", text: tok, charStart, charEnd });
+      }
+    }
+  };
+
+  let cursor = 0;
+  for (const e of edits) {
+    if (e.start > cursor) scanSlice(cursor, e.start);
+    if (e.replace) {
+      entries.push({ kind: "word", text: text.slice(e.start, e.end), spoken: e.replace, charStart: e.start, charEnd: e.end });
+    }
+    cursor = e.end;
+  }
+  if (cursor < text.length) scanSlice(cursor, text.length);
+
+  // Normalize each word's spoken text cleanly (preserving context for Dr./Jan. before next word)
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (e.kind !== "word") continue;
+    const raw = e.spoken ?? e.text;
+    const nextWord = entries.slice(i + 1).find((x) => x.kind === "word")?.text || "";
+    let norm = raw;
+    if (/^D[Rr]\.$/.test(raw) && /^[A-Z]/.test(nextWord)) norm = "Doctor";
+    else if (/^(?:Mr\.|MR\.)$/.test(raw)) norm = "Mister";
+    else if (/^(?:Ms\.|MS\.)$/.test(raw)) norm = "Miss";
+    else if (/^(?:Mrs\.|MRS\.)$/.test(raw)) norm = "Mrs";
+    else if (/^(Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec)\.$/.test(raw) && /^\d{1,2}\b/.test(nextWord)) {
+      norm = MONTH_ABBR[raw.slice(0, -1)] || raw;
+    } else {
+      norm = normalize_text(raw);
+    }
+    e.spoken = norm;
+  }
+
+  // Ensure terminal punctuation closes prosody cleanly (matching toSpeechText behavior)
+  if (entries.length > 0 && entries[entries.length - 1].kind === "word") {
+    entries.push({ kind: "punct", text: ".", charStart: text.length, charEnd: text.length });
+  }
+
+  let useMisaki = true;
+  try {
+    await loadLexicon(language);
+  } catch {
+    useMisaki = false;
+  }
+
+  if (!useMisaki) {
+    const fallbackPs = await phonemize(text, language, true);
+    return { phonemes: fallbackPs, wordSpans: [] };
+  }
+
+  const { phonemes, wordSpans } = await phonemizeEntries(entries, language, espeakRaw);
+  // Apply lightweight char-preserving replacements (length-safe so psStart/psEnd stay exact)
+  const cleanPs = postProcessPhonemes(phonemes, language).trim();
+  return { phonemes: cleanPs, wordSpans };
 }

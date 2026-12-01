@@ -290,3 +290,144 @@ export async function phonemizeClause(clause, language, espeakFallback) {
 
   return items.map((x) => x.ps).filter(Boolean).join(" ");
 }
+
+/**
+ * Phonemize an array of word/punctuation entries while returning exact phoneme character spans
+ * for every spoken word (enabling word-by-word timestamp alignment with Kokoro's pred_dur).
+ * @param {{kind:"word"|"punct", text:string, spoken?:string, charStart:number, charEnd:number}[]} entries
+ * @param {"a"|"b"} language
+ * @param {(text: string, lang: string) => Promise<string>} espeakFallback
+ */
+export async function phonemizeEntries(entries, language, espeakFallback) {
+  const british = language === "b";
+  const espeakLang = british ? "en" : "en-us";
+  const dict = await loadLexicon(language);
+
+  const pairOverrides = british
+    ? { "Xi Jinping": ["ʃiː", "ʤˈɪnpɪŋ"], "Los Angeles": ["lˌɒs", "ˈænʤəlɪs"] }
+    : { "Xi Jinping": ["ʃi", "ʤˈɪnpɪŋ"], "Los Angeles": ["lˌɑs", "ˈænʤəlɪs"] };
+
+  // Resolve each entry: direct dictionary hit, pair override, "the", or OOV (ps = null)
+  const items = entries.map((e) => ({ ...e, ps: null, isThe: false }));
+
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it.kind === "punct") {
+      it.ps = it.text;
+      continue;
+    }
+    const spoken = (it.spoken ?? it.text).trim();
+    if (!spoken) {
+      it.ps = "";
+      continue;
+    }
+    // Check 2-word phrase overrides (e.g. "Xi Jinping", "Los Angeles")
+    if (i + 1 < items.length && items[i + 1].kind === "word") {
+      const nextSpoken = (items[i + 1].spoken ?? items[i + 1].text).trim();
+      const pairKey = `${spoken} ${nextSpoken}`;
+      if (pairOverrides[pairKey]) {
+        it.ps = pairOverrides[pairKey][0];
+        items[i + 1].ps = pairOverrides[pairKey][1];
+        i++;
+        continue;
+      }
+    }
+    if (spoken === "a") {
+      it.ps = "ɐ";
+      continue;
+    }
+    if (spoken.toLowerCase() === "the") {
+      it.isThe = true;
+      continue;
+    }
+    // Single clean word: look up directly in Misaki
+    if (/^[A-Za-z]+(?:['’-][A-Za-z]+)*$/.test(spoken)) {
+      const hit = lookupWord(dict, spoken, british);
+      if (hit) {
+        it.ps = hit;
+        continue;
+      }
+    }
+    // Multi-word normalized token (e.g., "$42.50" -> "42 dollars and 50 cents", "Jan. 15" -> "January")
+    if (/\s/.test(spoken)) {
+      it.ps = await phonemizeClause(spoken, language, espeakFallback);
+      continue;
+    }
+    // Single OOV word / number -> handled in grouped eSpeak pass below
+  }
+
+  // Group adjacent OOV words (not crossing punctuation) into one eSpeak call to preserve phrase stress
+  const runs = [];
+  let i = 0;
+  while (i < items.length) {
+    if (items[i].kind === "word" && items[i].ps === null && !items[i].isThe) {
+      const start = i;
+      while (i < items.length && items[i].kind === "word" && items[i].ps === null && !items[i].isThe) i++;
+      runs.push({ start, end: i, text: items.slice(start, i).map((x) => (x.spoken ?? x.text).trim()).join(" ") });
+    } else {
+      i++;
+    }
+  }
+
+  if (runs.length > 0) {
+    const resolved = await Promise.all(
+      runs.map(async (run) => {
+        const raw = await espeakFallback(run.text, espeakLang);
+        return espeakToMisaki(raw, british).trim();
+      }),
+    );
+    for (let r = 0; r < runs.length; r++) {
+      const run = runs[r];
+      const count = run.end - run.start;
+      const out = resolved[r];
+      if (count === 1) {
+        items[run.start].ps = out;
+      } else {
+        const parts = out.split(/\s+/).filter(Boolean);
+        if (parts.length === count) {
+          for (let k = 0; k < count; k++) items[run.start + k].ps = parts[k];
+        } else {
+          // Proportional fallback if eSpeak merged/split words
+          for (let k = 0; k < count; k++) {
+            const p0 = Math.floor((k * parts.length) / count);
+            const p1 = Math.max(p0 + 1, Math.floor(((k + 1) * parts.length) / count));
+            items[run.start + k].ps = parts.slice(p0, p1).join(" ");
+          }
+        }
+      }
+    }
+  }
+
+  // Resolve "the" using next word's phoneme
+  for (let idx = 0; idx < items.length; idx++) {
+    if (!items[idx].isThe) continue;
+    let nextPs = "";
+    for (let j = idx + 1; j < items.length; j++) {
+      if (items[j].kind === "word" && items[j].ps) {
+        nextPs = items[j].ps;
+        break;
+      }
+    }
+    items[idx].ps = startsWithVowelPhoneme(nextPs) ? "ði" : "ðə";
+  }
+
+  // Stitch phonemes while recording exact [psStart, psEnd] per original word
+  let phonemes = "";
+  const wordSpans = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx];
+    const seg = (it.ps || "").trim();
+    if (!seg) continue;
+    if (it.kind === "punct") {
+      phonemes += it.text;
+    } else {
+      if (phonemes.length > 0 && !/[\s(“"«]$/.test(phonemes)) phonemes += " ";
+      const psStart = phonemes.length;
+      phonemes += seg;
+      const psEnd = phonemes.length;
+      wordSpans.push({ charStart: it.charStart, charEnd: it.charEnd, psStart, psEnd });
+    }
+  }
+
+  return { phonemes, wordSpans };
+}

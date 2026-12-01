@@ -36,6 +36,8 @@ function main() {
         CSS.highlights?.delete("kokoro-reader-block");
         CSS.highlights?.delete("kokoro-reader-current-dark");
         CSS.highlights?.delete("kokoro-reader-block-dark");
+        CSS.highlights?.delete("kokoro-reader-word");
+        CSS.highlights?.delete("kokoro-reader-word-dark");
       } catch {}
     },
   };
@@ -43,9 +45,17 @@ function main() {
   const HL_BLOCK = "kokoro-reader-block";
   const HL_CURRENT_DARK = "kokoro-reader-current-dark";
   const HL_BLOCK_DARK = "kokoro-reader-block-dark";
+  const HL_WORD = "kokoro-reader-word";
+  const HL_WORD_DARK = "kokoro-reader-word-dark";
 
   let settings = { ...DEFAULT_SETTINGS };
   chrome.storage.local.get("settings").then((s) => (settings = { ...DEFAULT_SETTINGS, ...(s.settings || {}) })).catch(() => {});
+  chrome.storage.onChanged?.addListener((changes, area) => {
+    if (area === "local" && changes.settings) {
+      settings = { ...DEFAULT_SETTINGS, ...(changes.settings.newValue || {}) };
+      if (!settings.wordHighlight) clearWordHighlight();
+    }
+  });
 
   /** Current extracted document: blocks + chunks. */
   let doc = null;
@@ -170,10 +180,29 @@ function main() {
       accAppend(acc, node, str, from, to);
     }
 
-    /** Inline UI chrome that shouldn't be spoken: [1]-style reference markers, short non-selectable widgets ("edit"). */
+    /** Inline UI chrome that shouldn't be spoken: footnote markers, [1] citations, short non-selectable widgets. */
     function isInlineNoise(el) {
       const text = el.textContent.trim();
-      if (el.tagName === "SUP" && /^\[[^\]]{1,40}\]$/.test(text)) return true; // [12], [citation needed]
+      if (settings.skipCitations !== false) {
+        const tag = el.tagName;
+        const cls = typeof el.className === "string" ? el.className : "";
+        const role = el.getAttribute("role") || "";
+        const href = tag === "A" ? el.getAttribute("href") || "" : "";
+        if (role === "doc-noteref" || /\b(reference|footnote-ref|footnote-link|cite-ref|mw-editsection)\b/i.test(cls)) {
+          return true;
+        }
+        if (tag === "A" && /^#(fn|footnote|cite|note|ref|endnote)/i.test(href) && text.length <= 12) {
+          return true;
+        }
+        if (tag === "SUP") {
+          if (/^\[[^\]]{1,40}\]$/.test(text)) return true; // [12], [citation needed]
+          if (/^[*†‡§¶]+$/.test(text)) return true; // footnote symbols
+          // Numeric superscripts that are links or citation references (preserves plain math like x^2 / 10^6)
+          if (/^\d{1,3}(?:[,–-]\d{1,3})*$/.test(text) && (el.querySelector("a") || el.closest("a") || /\b(fn|cite|ref|note)\b/i.test(`${cls} ${el.id || ""}`))) {
+            return true;
+          }
+        }
+      }
       if (text.length <= 40) {
         const s = cs(el);
         if (s.userSelect === "none" || s.webkitUserSelect === "none") return true;
@@ -425,7 +454,84 @@ function main() {
     return r;
   }
 
+  let wordSyncRaf = 0;
+  let wordSyncState = null; // { chunkIdx, charOffset, elapsedMs, sentAt, words, dark, paused, lastWordIdx }
+
+  function clearWordHighlight() {
+    if (wordSyncRaf) {
+      cancelAnimationFrame(wordSyncRaf);
+      wordSyncRaf = 0;
+    }
+    if (wordSyncState) wordSyncState.lastWordIdx = -1;
+    try {
+      CSS.highlights?.delete(HL_WORD);
+      CSS.highlights?.delete(HL_WORD_DARK);
+    } catch {}
+  }
+
+  function applyWordRange(chunkIdx, charOffset, w, dark) {
+    if (!doc || !doc.chunks[chunkIdx] || typeof Highlight === "undefined" || !CSS.highlights) return;
+    const c = doc.chunks[chunkIdx];
+    const b = doc.blocks[c.blockIdx];
+    if (!b || !b.nodes.length) return;
+    const start = Math.max(c.start, Math.min(c.end - 1, c.start + charOffset + w.s));
+    const end = Math.max(start + 1, Math.min(c.end, c.start + charOffset + w.e));
+    if (start >= b.nodes.length || end - 1 >= b.nodes.length) return;
+    try {
+      const r = new Range();
+      r.setStart(b.nodes[start], b.offs[start]);
+      r.setEnd(b.nodes[end - 1], b.offs[end - 1] + 1);
+      CSS.highlights.delete(dark ? HL_WORD : HL_WORD_DARK);
+      CSS.highlights.set(dark ? HL_WORD_DARK : HL_WORD, new Highlight(r));
+    } catch {}
+  }
+
+  function stepWordSync() {
+    wordSyncRaf = 0;
+    const st = wordSyncState;
+    if (!st || !settings.highlight || settings.wordHighlight === false || !st.words.length) return;
+    const tSec = (st.elapsedMs + (st.paused ? 0 : Date.now() - st.sentAt)) / 1000;
+    let found = -1;
+    for (let i = 0; i < st.words.length; i++) {
+      const w = st.words[i];
+      if (tSec >= w.t0 && tSec <= w.t1 + 0.04) {
+        found = i;
+        break;
+      }
+      if (tSec >= w.t0) found = i;
+    }
+    if (found >= 0 && found !== st.lastWordIdx) {
+      st.lastWordIdx = found;
+      applyWordRange(st.chunkIdx, st.charOffset, st.words[found], st.dark);
+    }
+    if (!st.paused) wordSyncRaf = requestAnimationFrame(stepWordSync);
+  }
+
+  function syncWords(sessionState) {
+    clearWordHighlight();
+    const aw = sessionState?.activeWords;
+    if (!doc || !settings.highlight || settings.wordHighlight === false || !aw?.words?.length) {
+      wordSyncState = null;
+      return;
+    }
+    const c = doc.chunks[aw.chunkIdx];
+    const dark = c ? isDarkSurface(doc.blocks[c.blockIdx]?.el) : false;
+    wordSyncState = {
+      chunkIdx: aw.chunkIdx,
+      charOffset: aw.charOffset || 0,
+      elapsedMs: aw.elapsedMs || 0,
+      sentAt: aw.sentAt || Date.now(),
+      words: aw.words,
+      dark,
+      paused: sessionState.status !== "playing",
+      lastWordIdx: -1,
+    };
+    stepWordSync();
+  }
+
   function clearHighlight() {
+    clearWordHighlight();
+    wordSyncState = null;
     try {
       CSS.highlights?.delete(HL_CURRENT);
       CSS.highlights?.delete(HL_BLOCK);
@@ -1307,7 +1413,10 @@ function main() {
       savePosition(state.session.index, state.session.total);
     }
     ui.render(state);
-    if (doc) highlightChunk(state.session.index);
+    if (doc) {
+      highlightChunk(state.session.index);
+      syncWords(state.session);
+    }
   }
 
   // =====================================================================

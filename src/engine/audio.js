@@ -1,17 +1,22 @@
 // Small audio helpers shared by the worker (heavy) and the offscreen page (light, must not pull in transformers.js).
 export const SAMPLE_RATE = 24000;
 
-/** Trim near-silent lead-in/tail, keeping a short pad so sentences don't feel clipped. */
-export function trimSilence(samples, threshold = 0.01, padMs = 60) {
+/** Trim near-silent lead-in/tail, returning both trimmed audio and leading trim duration in seconds. */
+export function trimSilenceWithOffset(samples, threshold = 0.01, padMs = 60) {
   const pad = Math.round((SAMPLE_RATE * padMs) / 1000);
   let start = 0;
   let end = samples.length;
   while (start < end && Math.abs(samples[start]) < threshold) start++;
   while (end > start && Math.abs(samples[end - 1]) < threshold) end--;
-  if (end <= start) return samples.subarray(0, 0);
+  if (end <= start) return { audio: samples.subarray(0, 0), trimStartSec: 0 };
   start = Math.max(0, start - pad);
   end = Math.min(samples.length, end + pad);
-  return samples.slice(start, end);
+  return { audio: samples.slice(start, end), trimStartSec: start / SAMPLE_RATE };
+}
+
+/** Trim near-silent lead-in/tail, keeping a short pad so sentences don't feel clipped. */
+export function trimSilence(samples, threshold = 0.01, padMs = 60) {
+  return trimSilenceWithOffset(samples, threshold, padMs).audio;
 }
 
 /** Encode mono float samples as a 16-bit PCM WAV file. */
