@@ -42,7 +42,9 @@ jobs:
           fi
 
       - name: Run unit tests
-        run: npm run test:chunker
+        run: |
+          npm run test:chunker
+          npm run test:phonemize
 
       - name: Build and pack release zip
         id: pack
