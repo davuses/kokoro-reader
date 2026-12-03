@@ -69,6 +69,14 @@ const WORD_OVERRIDES_US = {
   Kokoro: "kˈOkəɹO",
   Misaki: "mɪsˈɑki",
   Nguyen: "wˈɪn",
+  Huawei: "hwˈɑwˌA",
+  IPO: "ˌIpˌiˈO",
+  IMF: "ˌIˌɛmˈɛf",
+  FAQ: "ˌɛfˌAkjˈu",
+  ETA: "ˌitˌiˈA",
+  LED: "ˌɛlˌidˈi",
+  OS: "ˌOˈɛs",
+  ASML: "ˌAˌɛsˌɛmˈɛl",
 };
 const WORD_OVERRIDES_GB = {
   OpenAI: "ˈQpən ˌAˈI",
@@ -76,7 +84,80 @@ const WORD_OVERRIDES_GB = {
   Kokoro: "kˈQkəɹQ",
   Misaki: "mɪsˈɑːki",
   Nguyen: "wˈɪn",
+  Huawei: "hwˈɑːwˌA",
+  IPO: "ˌIpˌiːˈQ",
+  IMF: "ˌIˌɛmˈɛf",
+  FAQ: "ˌɛfˌAkjˈuː",
+  ETA: "ˌiːtˌiːˈA",
+  LED: "ˌɛlˌiːdˈiː",
+  OS: "ˌQˈɛs",
+  ASML: "ˌAˌɛsˌɛmˈɛl",
 };
+
+// Initialisms that collide with common lowercase English words; applied only in mixed-case prose
+// (skipped in ALL-CAPS headlines/shouting like "JOIN US TODAY" or "HOW IT WORKS").
+const MIXED_CASE_OVERRIDES_US = {
+  US: "jˌuˈɛs",
+  ID: "ˌIdˈi",
+  IT: "ˌItˈi",
+  LA: "ˌɛlˈA",
+  ER: "ˌiˈɑɹ",
+};
+const MIXED_CASE_OVERRIDES_GB = {
+  US: "jˌuːˈɛs",
+  ID: "ˌIdˈiː",
+  IT: "ˌItˈiː",
+  LA: "ˌɛlˈA",
+  ER: "ˌiːˈɑː",
+};
+
+const LETTER_A_PREV_RE =
+  /^(?:grade|series|class|type|plan|option|vitamin|group|tier|level|part|section|appendix|exhibit|model|version|phase|stage|table|figure|column|row|side|team|list|track|block|zone|gate|terminal|line|route|highway|hepatitis|scale|key|note|chord|flat|sharp|major|minor|letter|from|between|and|or)$/i;
+const LETTER_A_NEXT_RE = /^(?:and|or|to|through|thru|plus|minus|flat|sharp|major|minor)$/i;
+
+/**
+ * Post-process a single phoneme segment for Kokoro compatibility.
+ * Running this per-entry before stitching keeps wordSpans character offsets exact.
+ */
+export function postProcessPhonemes(ps, language = "a") {
+  let processed = ps
+    .replace(/kəkˈoːɹoʊ/g, "kˈOkəɹO")
+    .replace(/kəkˈɔːɹəʊ/g, "kˈQkəɹQ")
+    .replace(/ʲ/g, "j")
+    .replace(/r/g, "ɹ")
+    .replace(/x/g, "k")
+    .replace(/ɬ/g, "l")
+    .replace(/(?<=[a-zɹː])(?=hˈʌndɹɪd)/g, " ")
+    .replace(/ z(?=[;:,.!?¡¿—…"«»“” ]|$)/g, "z");
+  if (language === "a") processed = processed.replace(/(?<=nˈIn)ti(?!ː)/g, "di");
+  return processed;
+}
+
+/**
+ * Detect ALL-CAPS shouting/headline context (e.g. "JOIN US TODAY", "HOW IT WORKS").
+ * Returns true only when no word contains lowercase letters AND at least one 3+ letter
+ * ALL-CAPS token is an ordinary lowercase dictionary word (not an acronym like GDP/CPI).
+ */
+function isAllCapsContext(words, dict) {
+  let shoutedRealWords = 0;
+  for (const w of words) {
+    if (!w) continue;
+    if (/[a-z]/.test(w)) return false;
+    if (/^[A-Z]{3,}$/.test(w)) {
+      if (Object.prototype.hasOwnProperty.call(WORD_OVERRIDES_US, w)) continue;
+      if (Object.prototype.hasOwnProperty.call(dict, w.toLowerCase())) shoutedRealWords++;
+    }
+  }
+  return shoutedRealWords >= 1;
+}
+
+function isLetterAContext(prevWord, nextWord, hasPunctAfter) {
+  if (hasPunctAfter || !nextWord) return true;
+  if (/^[A-Z]$/.test(nextWord)) return true;
+  if (prevWord && LETTER_A_PREV_RE.test(prevWord)) return true;
+  if (LETTER_A_NEXT_RE.test(nextWord)) return true;
+  return false;
+}
 
 const lexiconCache = new Map();
 let customLoader = null;
@@ -145,26 +226,33 @@ function directLookup(dict, word) {
   return null;
 }
 
-function lookupWord(dict, word, british) {
+function lookupExact(dict, word, british, allCaps = false) {
   const overrides = british ? WORD_OVERRIDES_GB : WORD_OVERRIDES_US;
   if (Object.prototype.hasOwnProperty.call(overrides, word)) return overrides[word];
+  if (!allCaps) {
+    const mixed = british ? MIXED_CASE_OVERRIDES_GB : MIXED_CASE_OVERRIDES_US;
+    if (Object.prototype.hasOwnProperty.call(mixed, word)) return mixed[word];
+  }
+  return directLookup(dict, word);
+}
 
-  const exact = directLookup(dict, word);
+function lookupWord(dict, word, british, allCaps = false) {
+  const exact = lookupExact(dict, word, british, allCaps);
   if (exact) return exact;
 
   // Possessive / plural -s, -es (only after sibilants/o), -ies
   const lower = word.toLowerCase();
   if (lower.length >= 3 && lower.endsWith("s")) {
     let base = null;
-    if (!lower.endsWith("ss")) base = directLookup(dict, word.slice(0, -1));
+    if (!lower.endsWith("ss")) base = lookupExact(dict, word.slice(0, -1), british, allCaps);
     if (
       !base &&
-      (lower.endsWith("'s") || (lower.length > 4 && /(?:[sxz]|[cs]h|o)es$/.test(lower)))
+      (lower.endsWith("'s") || lower.endsWith("’s") || (lower.length > 4 && /(?:[sxz]|[cs]h|o)es$/.test(lower)))
     ) {
-      base = directLookup(dict, word.slice(0, -2));
+      base = lookupExact(dict, word.slice(0, -2), british, allCaps);
     }
     if (!base && lower.length > 4 && lower.endsWith("ies")) {
-      base = directLookup(dict, word.slice(0, -3) + "y");
+      base = lookupExact(dict, word.slice(0, -3) + "y", british, allCaps);
     }
     if (base) return suffixS(base, british);
   }
@@ -172,16 +260,16 @@ function lookupWord(dict, word, british) {
   // Past tense -d, -ed
   if (lower.length >= 4 && lower.endsWith("d")) {
     let base = null;
-    if (!lower.endsWith("dd")) base = directLookup(dict, word.slice(0, -1));
+    if (!lower.endsWith("dd")) base = lookupExact(dict, word.slice(0, -1), british, allCaps);
     if (!base && lower.length > 4 && lower.endsWith("ed") && !lower.endsWith("eed")) {
-      base = directLookup(dict, word.slice(0, -2));
+      base = lookupExact(dict, word.slice(0, -2), british, allCaps);
     }
     if (base) return suffixEd(base, british);
   }
 
   // -ing
   if (lower.length >= 5 && lower.endsWith("ing")) {
-    const base = lower.length > 5 ? directLookup(dict, word.slice(0, -3)) : null;
+    const base = lower.length > 5 ? lookupExact(dict, word.slice(0, -3), british, allCaps) : null;
     if (base) return suffixIng(base, british);
   }
 
@@ -189,7 +277,7 @@ function lookupWord(dict, word, british) {
   if (word.includes("-") && word.length > 2) {
     const parts = word.split("-").filter(Boolean);
     if (parts.length > 1) {
-      const resolved = parts.map((p) => lookupWord(dict, p, british));
+      const resolved = parts.map((p) => lookupWord(dict, p, british, allCaps));
       if (resolved.every(Boolean)) return resolved.join(" ");
     }
   }
@@ -235,14 +323,20 @@ export async function phonemizeClause(clause, language, espeakFallback) {
 
   const rawTokens = text.match(TOKEN_RE);
   if (!rawTokens || rawTokens.length === 0) return "";
+  const allCaps = isAllCapsContext(rawTokens, dict);
 
   // First pass: resolve every token that hits Misaki or an override; mark OOV tokens as null
-  const items = rawTokens.map((tok) => {
+  const items = rawTokens.map((tok, idx) => {
     if (sentinels.has(tok)) return { tok, ps: sentinels.get(tok), isThe: false };
     if (tok === "a") return { tok, ps: "ɐ", isThe: false };
+    if (tok === "A") {
+      const prevTok = idx > 0 ? rawTokens[idx - 1] : "";
+      const nextTok = idx + 1 < rawTokens.length ? rawTokens[idx + 1] : "";
+      return { tok, ps: isLetterAContext(prevTok, nextTok, !nextTok) ? "ˈA" : "ɐ", isThe: false };
+    }
     if (tok.toLowerCase() === "the") return { tok, ps: null, isThe: true };
     if (/^[A-Za-z]/.test(tok) && !/\d/.test(tok)) {
-      const ps = lookupWord(dict, tok, british);
+      const ps = lookupWord(dict, tok, british, allCaps);
       if (ps) return { tok, ps, isThe: false };
     }
     return { tok, ps: null, isThe: false };
@@ -307,6 +401,12 @@ export async function phonemizeEntries(entries, language, espeakFallback) {
     ? { "Xi Jinping": ["ʃiː", "ʤˈɪnpɪŋ"], "Los Angeles": ["lˌɒs", "ˈænʤəlɪs"] }
     : { "Xi Jinping": ["ʃi", "ʤˈɪnpɪŋ"], "Los Angeles": ["lˌɑs", "ˈænʤəlɪs"] };
 
+  // Detect ALL-CAPS context from original word tokens before normalization
+  const allCaps = isAllCapsContext(
+    entries.filter((e) => e.kind === "word").map((e) => e.text),
+    dict,
+  );
+
   // Resolve each entry: direct dictionary hit, pair override, "the", or OOV (ps = null)
   const items = entries.map((e) => ({ ...e, ps: null, isThe: false }));
 
@@ -336,13 +436,28 @@ export async function phonemizeEntries(entries, language, espeakFallback) {
       it.ps = "ɐ";
       continue;
     }
+    if (spoken === "A") {
+      let prevWord = "";
+      for (let j = i - 1; j >= 0; j--) {
+        if (items[j].kind === "punct") break;
+        if (items[j].kind === "word") {
+          prevWord = items[j].text;
+          break;
+        }
+      }
+      const nextItem = i + 1 < items.length ? items[i + 1] : null;
+      const hasPunctAfter = !nextItem || nextItem.kind === "punct";
+      const nextWord = nextItem && nextItem.kind === "word" ? nextItem.text : "";
+      it.ps = isLetterAContext(prevWord, nextWord, hasPunctAfter) ? "ˈA" : "ɐ";
+      continue;
+    }
     if (spoken.toLowerCase() === "the") {
       it.isThe = true;
       continue;
     }
     // Single clean word: look up directly in Misaki
     if (/^[A-Za-z]+(?:['’-][A-Za-z]+)*$/.test(spoken)) {
-      const hit = lookupWord(dict, spoken, british);
+      const hit = lookupWord(dict, spoken, british, allCaps);
       if (hit) {
         it.ps = hit;
         continue;
@@ -411,16 +526,19 @@ export async function phonemizeEntries(entries, language, espeakFallback) {
     items[idx].ps = startsWithVowelPhoneme(nextPs) ? "ði" : "ðə";
   }
 
-  // Stitch phonemes while recording exact [psStart, psEnd] per original word
+  // Stitch phonemes while recording exact [psStart, psEnd] per original word.
+  // Post-process each word segment BEFORE recording offsets so length-changing rules
+  // (e.g. inserting a space before "hˈʌndɹɪd") never shift subsequent wordSpans.
   let phonemes = "";
   const wordSpans = [];
   for (let idx = 0; idx < items.length; idx++) {
     const it = items[idx];
-    const seg = (it.ps || "").trim();
-    if (!seg) continue;
     if (it.kind === "punct") {
+      if (!it.text || !it.text.trim()) continue;
       phonemes += it.text;
     } else {
+      const seg = postProcessPhonemes((it.ps || "").trim(), language).trim();
+      if (!seg) continue;
       if (phonemes.length > 0 && !/[\s(“"«]$/.test(phonemes)) phonemes += " ";
       const psStart = phonemes.length;
       phonemes += seg;
@@ -429,5 +547,5 @@ export async function phonemizeEntries(entries, language, espeakFallback) {
     }
   }
 
-  return { phonemes, wordSpans };
+  return { phonemes: phonemes.trimEnd(), wordSpans };
 }

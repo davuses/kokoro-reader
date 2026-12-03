@@ -10,7 +10,8 @@
     "watch": "node build.mjs --watch",
     "icons": "node scripts/make-icons.mjs",
     "test:engine": "node test/engine.test.mjs",
-    "test:chunker": "node test/chunker.test.mjs"
+    "test:chunker": "node test/chunker.test.mjs",
+    "test:phonemize": "node test/phonemize.test.mjs"
   },
   "dependencies": {
     "onnxruntime-web": "^1.31.1",
